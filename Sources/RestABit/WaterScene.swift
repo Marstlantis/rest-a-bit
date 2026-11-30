@@ -11,7 +11,7 @@ struct WaterScene {
     init?(in screen: CGRect, pointer: CGPoint, backingScale: CGFloat) {
         let size = CGSize(width: 380, height: 152)
         guard screen.width >= size.width + 24, screen.height >= size.height + 24,
-              let url = Bundle.module.url(forResource: "pond", withExtension: "png", subdirectory: "Assets")
+              let url = Bundle.module.url(forResource: "pond", withExtension: "webp", subdirectory: "Assets")
         else { return nil }
         let frame = CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2,
                            width: size.width, height: size.height)

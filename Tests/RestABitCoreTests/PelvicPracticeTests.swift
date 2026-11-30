@@ -22,19 +22,34 @@ final class PelvicPracticeTests: XCTestCase {
     }
 
     func testFoxTransitionsStayInsideEachPromptAndReturnToRest() {
-        let frameCount = 25
-        let keys = PelvicPracticeTiming.foxKeyframes(frameCount: frameCount)
+        let keys = PelvicPracticeTiming.foxExerciseKeyframes()
         XCTAssertEqual(keys.first?.time, 0)
         XCTAssertEqual(keys.first?.frame, 0)
         XCTAssertTrue(zip(keys, keys.dropFirst()).allSatisfy { pair in pair.0.time < pair.1.time })
 
         for round in 1...PelvicPracticeTiming.rounds {
-            let drawn = keys.dropFirst().filter { PelvicPracticeTiming.cue(elapsed: $0.time).round == round }
-            let squeeze = drawn.filter { PelvicPracticeTiming.cue(elapsed: $0.time).phase == .squeeze }
-            let release = drawn.filter { PelvicPracticeTiming.cue(elapsed: $0.time).phase == .release }
-            XCTAssertEqual(squeeze.map(\.frame), Array(1..<frameCount))
-            XCTAssertEqual(release.map(\.frame), Array((0..<(frameCount - 1)).reversed()))
+            let drawn = keys.dropFirst().filter {
+                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).round == round
+            }
+            let squeeze = drawn.filter {
+                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).phase == .squeeze
+            }
+            let release = drawn.filter {
+                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).phase == .release
+            }
+            XCTAssertEqual(squeeze.map(\.frame), Array(1...17))
+            XCTAssertEqual(release.map(\.frame), Array(18..<PelvicPracticeTiming.foxFrameCount) + [0])
         }
+    }
+
+    func testFoxInvitationPlaysOnceAndSettlesBeforePracticeCanBegin() {
+        let keys = PelvicPracticeTiming.foxInvitationKeyframes()
+        XCTAssertEqual(keys.first?.frame, 0)
+        XCTAssertEqual(keys.last?.frame, 0)
+        XCTAssertEqual(Set(keys.map(\.frame)), Set(0..<PelvicPracticeTiming.foxFrameCount))
+        XCTAssertLessThan(keys.last?.time ?? .infinity, PelvicPracticeTiming.foxInvitationDuration)
+        XCTAssertLessThan(PelvicPracticeTiming.foxInvitationDelay + PelvicPracticeTiming.foxInvitationDuration,
+                          PelvicPracticeTiming.prepareSeconds)
     }
 
     func testPracticeDefaultsOffAndRunsBeyondTwoIntervalsWhenEnabled() {

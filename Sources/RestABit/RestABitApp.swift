@@ -347,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func showPelvicPractice(on screen: NSScreen, preview: Bool) -> Bool {
         let styles = PelvicPracticeMotion.allCases.filter { $0 != previousPelvicMotion }
-        let style = styles.randomElement(using: &random) ?? .curl
+        let style = styles.randomElement(using: &random) ?? .sitting
         guard let practice = PelvicPracticePresentation(screen: screen, art: art, style: style, motion: !reducedMotion,
                                                         preview: preview, start: { [weak self] in self?.startPelvicPractice() },
                                                         dismiss: { [weak self] in self?.dismissPelvicPractice() })
@@ -749,7 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
             // Exercise every entrance once, then revisit all views to detect retained memory.
             for cycle in 0..<cycles {
-                for kind in [Reminder.blink, .look, .water] {
+                for kind in [Reminder.blink, .look, .water, .pelvicFloor] {
                     let label = "\(cycle)-\(kind.rawValue)"
                     let shown = show(batch: ReminderBatch(main: kind), preview: true,
                                      forcedEdge: edges[cycle % edges.count], preferredScreen: screen, samplePointer: pointer)
@@ -757,7 +757,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                         probe.sample("failed-\(label)")
                         continue
                     }
-                    try? await Task.sleep(for: .milliseconds(350))
+                    if kind == .pelvicFloor { startPelvicPractice() }
+                    let sampleDelay = kind == .pelvicFloor && cycle == 0 ? 3_400 : 350
+                    try? await Task.sleep(for: .milliseconds(sampleDelay))
                     probe.sample(label + "-moving")
                     if cycle < edges.count && kind == .look {
                         let remainder = max(0, (nudge?.entranceDuration ?? 0) - 0.10)
@@ -766,6 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     }
                     dismissBlink()
                     dismissNudge(animated: false)
+                    dismissPelvicPractice()
                 }
 
                 openSettings()
@@ -928,7 +931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menuNeedsUpdate(menu)
         let englishMenu = menu.items.contains { $0.title == "Kegel Exercises…" && $0.action == #selector(previewPelvicPractice) }
         guard PelvicPracticeMotion.allCases.allSatisfy({
-            $0.frames().count == 25 && $0.frames(motion: false).count == 1
+            $0.frames().count == PelvicPracticeTiming.foxFrameCount && $0.frames(motion: false).count == 1
         }),
               show(batch: ReminderBatch(main: .pelvicFloor), preview: true, preferredScreen: screen),
               let practice = pelvicPractice else { return false }
@@ -939,13 +942,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menuNeedsUpdate(menu)
         let chineseNames = Reminder.pelvicFloor.name == "提肛" &&
             menu.items.contains { $0.title == "提肛练习…" && $0.action == #selector(previewPelvicPractice) }
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: .milliseconds(260))
+        let greeting = practice.capture(in: output, label: "greeting")
+        try? await Task.sleep(for: .milliseconds(1_810))
         let invitation = !practice.isRunning && practice.isCompactAndClickThrough &&
             practice.capture(in: output, label: "ready")
         startPelvicPractice()
         try? await Task.sleep(for: .milliseconds(3_320))
         let transition = practice.capture(in: output, label: "transition")
-        try? await Task.sleep(for: .milliseconds(910))
+        try? await Task.sleep(for: .milliseconds(790))
         let contraction = practice.isRunning && practice.capture(in: output, label: "squeeze")
         Copy.language = .english
         practice.refreshCopy()
@@ -954,7 +959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         try? await Task.sleep(for: .milliseconds(3_030))
         let release = practice.capture(in: output, label: "release")
         dismissPelvicPractice()
-        return englishMenu && chineseNames && englishInvitation && englishContraction &&
+        return englishMenu && chineseNames && englishInvitation && englishContraction && greeting &&
             invitation && transition && contraction && release && practice.isClosed
     }
 

@@ -13,6 +13,15 @@ BODY_CENTER = 288
 GROUND = 413
 
 
+def render_webp(arguments, destination, pixels=None):
+    with tempfile.TemporaryDirectory(prefix="restabit-sprite-") as temp:
+        rendered = Path(temp) / "sprite.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *arguments, "-frames:v", "1",
+                        "-pix_fmt", "rgba", rendered], input=pixels, check=True)
+        subprocess.run(["cwebp", "-quiet", "-lossless", "-q", "100", "-m", "6", "-metadata", "icc",
+                        rendered, "-o", destination], check=True)
+
+
 def slice_sheet(path, poses, ground=GROUND, columns=3, rows=2, lift=None, scale=1):
     info = subprocess.check_output(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -53,12 +62,8 @@ def slice_sheet(path, poses, ground=GROUND, columns=3, rows=2, lift=None, scale=
             destination = ((y + dy) * CANVAS_WIDTH + min_x + dx) * 4
             count = (max_x - min_x) * 4
             canvas[destination:destination + count] = rgba[start:start + count]
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
-             "-s", f"{CANVAS_WIDTH}x{CANVAS_HEIGHT}", "-i", "-",
-             "-vf", "scale=344:-1:flags=lanczos", "-frames:v", "1",
-             str(ASSETS / f"{name}.png")], input=canvas, check=True
-        )
+        render_webp(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{CANVAS_WIDTH}x{CANVAS_HEIGHT}",
+                     "-i", "-", "-vf", "scale=344:-1:flags=lanczos"], ASSETS / f"{name}.webp", canvas)
 
 
 slice_sheet(ROOT / "Support" / "Art" / "primary.png", [
@@ -90,15 +95,10 @@ slice_sheet(ROOT / "Support" / "Art" / "drink.png", [
     ("drinkLower", 0.135), ("drinkSip", 0.469), ("drinkSwallow", 0.800),
 ], rows=1, scale=0.74)
 
-subprocess.run(["ffmpeg", "-v", "error", "-y",
-                "-i", ROOT / "Support" / "Art" / "pond.png",
-                "-vf", "crop=iw:315:0:391,scale=1140:-1:flags=lanczos",
-                "-frames:v", "1", str(ASSETS / "pond.png")], check=True)
-
-subprocess.run(["ffmpeg", "-v", "error", "-y",
-                "-i", ROOT / "Support" / "Art" / "pelvic-forest.png",
-                "-vf", "crop=1774:668:0:210,scale=800:-1:flags=lanczos",
-                "-frames:v", "1", "-pix_fmt", "rgba", str(ASSETS / "pelvicForest.png")], check=True)
+render_webp(["-i", ROOT / "Support" / "Art" / "pond.png",
+             "-vf", "crop=iw:315:0:391,scale=1140:-1:flags=lanczos"], ASSETS / "pond.webp")
+render_webp(["-i", ROOT / "Support" / "Art" / "pelvic-forest.png",
+             "-vf", "crop=1774:668:0:210,scale=800:-1:flags=lanczos"], ASSETS / "pelvicForest.webp")
 
 practice_assets = ASSETS / "PelvicPractice"
 practice_assets.mkdir(exist_ok=True)
@@ -107,10 +107,17 @@ with tempfile.TemporaryDirectory(prefix="restabit-art-") as temp:
     animator = scratch / "animate-practice"
     subprocess.run(["swiftc", "-O", "-module-cache-path", scratch / "modules",
                     ROOT / "script" / "animate_practice.swift", "-o", animator], check=True)
-    for variant in ("curl", "low", "sway"):
+    for variant in ("sitting", "standing"):
         sequence = scratch / variant
         sequence.mkdir()
-        drawing = ROOT / "Support" / "Art" / f"pelvic-tail-{variant}.png"
+        drawing = ROOT / "Support" / "Art" / f"pelvic-wag-{variant}.png"
         subprocess.run([animator, variant, drawing, sequence], check=True)
-        subprocess.run(["img2webp", "-d", "40", "-lossless", "-m", "6", "-min_size",
+        subprocess.run(["img2webp", "-d", "40", "-lossless", "-q", "90", "-m", "6", "-min_size",
                         *sorted(sequence.glob("frame-*.png")), "-o", practice_assets / f"{variant}.webp"], check=True)
+
+scenes = ASSETS / "Scenes"
+scenes.mkdir(exist_ok=True)
+for name in ("grove", "hills", "shore"):
+    drawing = ROOT / "Support" / "Art" / "Scenes" / f"{name}.png"
+    subprocess.run(["cwebp", "-quiet", "-m", "6", "-q", "94", "-sharp_yuv", "-metadata", "icc",
+                    drawing, "-o", scenes / f"{name}.webp"], check=True)

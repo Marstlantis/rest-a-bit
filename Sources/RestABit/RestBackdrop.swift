@@ -3,7 +3,7 @@ import SwiftUI
 extension RestScene {
     var illustration: CGImage? {
         guard Self.variants.contains(self),
-              let url = Bundle.module.url(forResource: rawValue, withExtension: "jpg", subdirectory: "Assets/Scenes")
+              let url = Bundle.module.url(forResource: rawValue, withExtension: "webp", subdirectory: "Assets/Scenes")
         else { return nil }
         return ArtworkBitmap.load(url)
     }

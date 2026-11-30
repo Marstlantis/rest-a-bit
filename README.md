@@ -43,7 +43,7 @@ Rest a Bit is a macOS menu bar app with an animated fox that reminds you to look
 
 「设置 → 提肛」默认关闭。开启后按使用时间计时，默认 120 分钟，可自行调整间隔。菜单栏的「提肛练习…」可手动打开，每组由你点开始。
 
-狐狸在屏幕中央的林地里提示节奏。准备 3 秒，再做五轮，每轮轻提盆底 3 秒、完全放松 6 秒。保持自然呼吸，臀腿放松。有盆底疼痛，先咨询医护人员。软件的提醒间隔由你决定，练习量可以按个人情况向医护人员咨询。[NIDDK 练习指南](https://www.niddk.nih.gov/health-information/urologic-diseases/kegel-exercises) · [NHS 练习指南](https://myjointhealthhub.bnssg.nhs.uk/how-to-do-pelvic-floor-exercises/)
+狐狸在屏幕中央的林地里坐着或站着，轻轻摇尾提示节奏。准备 3 秒，再做五轮，每轮轻提盆底 3 秒、完全放松 6 秒。保持自然呼吸，臀腿放松。有盆底疼痛，先咨询医护人员。软件的提醒间隔由你决定，练习量可以按个人情况向医护人员咨询。[NIDDK 练习指南](https://www.niddk.nih.gov/health-information/urologic-diseases/kegel-exercises) · [NHS 练习指南](https://myjointhealthhub.bnssg.nhs.uk/how-to-do-pelvic-floor-exercises/)
 
 ## 验证
 

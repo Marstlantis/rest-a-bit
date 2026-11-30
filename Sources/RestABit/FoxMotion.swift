@@ -35,7 +35,7 @@ final class FoxArt {
     init?() {
         var sources: [FoxPose: URL] = [:]
         for pose in FoxPose.allCases {
-            if let url = Bundle.module.url(forResource: pose.rawValue, withExtension: "png", subdirectory: "Assets") {
+            if let url = Bundle.module.url(forResource: pose.rawValue, withExtension: "webp", subdirectory: "Assets") {
                 sources[pose] = url
             } else if pose.substitute == nil {
                 return nil

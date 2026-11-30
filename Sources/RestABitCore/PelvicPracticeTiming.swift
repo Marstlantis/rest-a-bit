@@ -18,23 +18,31 @@ public enum PelvicPracticeTiming {
     public static let exerciseSeconds = cycleSeconds * Double(rounds)
     public static let duration = prepareSeconds + exerciseSeconds
 
-    public static func foxKeyframes(frameCount: Int) -> [(time: TimeInterval, frame: Int)] {
-        var keys: [(time: TimeInterval, frame: Int)] = [(0, 0)]
-        guard frameCount > 1 else { return keys }
-        let last = frameCount - 1
-        for round in 0..<rounds {
-            let squeezeAt = prepareSeconds + Double(round) * cycleSeconds
-            let releaseAt = squeezeAt + squeezeSeconds
-            for index in 1...last {
-                let fraction = Double(index) / Double(last)
-                keys.append((squeezeAt + 1.02 * fraction, index))
-            }
-            for index in 1...last {
-                let fraction = Double(index) / Double(last)
-                keys.append((releaseAt + 1.16 * fraction, last - index))
-            }
+    public static let foxFrameCount = 29
+    public static let foxInvitationDelay: TimeInterval = 0.56
+    public static let foxInvitationDuration: TimeInterval = 1.98
+
+    public static func foxInvitationKeyframes() -> [(time: TimeInterval, frame: Int)] {
+        [(0, 0)] + foxCycle(squeezeAt: 0, squeezeLength: 0.88, releaseAt: 0.98, releaseLength: 0.88)
+    }
+
+    public static func foxExerciseKeyframes() -> [(time: TimeInterval, frame: Int)] {
+        [(0, 0)] + (0..<rounds).flatMap { round in
+            let squeezeAt = Double(round) * cycleSeconds
+            return foxCycle(squeezeAt: squeezeAt, squeezeLength: 0.90,
+                            releaseAt: squeezeAt + squeezeSeconds, releaseLength: 0.94)
         }
-        return keys
+    }
+
+    private static func foxCycle(squeezeAt: TimeInterval, squeezeLength: TimeInterval,
+                                 releaseAt: TimeInterval, releaseLength: TimeInterval) -> [(time: TimeInterval, frame: Int)] {
+        let squeezed = (1...17).map { index in
+            (time: squeezeAt + squeezeLength * Double(index) / 17, frame: index)
+        }
+        let relaxed = (1...12).map { index in
+            (time: releaseAt + releaseLength * Double(index) / 12, frame: index == 12 ? 0 : 17 + index)
+        }
+        return squeezed + relaxed
     }
 
     public static func cue(elapsed: TimeInterval) -> Cue {

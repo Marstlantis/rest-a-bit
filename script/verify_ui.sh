@@ -55,7 +55,8 @@ rg -q '^Combined English cue fits beside the fox: true$' "$DIR/result.txt"
 rg -q '^Excluded app appears after sheet closes without reopening settings: true$' "$DIR/result.txt"
 rg -q '^Native full-screen pause, toggle, and exit verified: true$' "$DIR/result.txt"
 rg -q '^Centered pelvic practice waits for consent, renders both phases, and closes: true$' "$DIR/result.txt"
-if cmp -s "$DIR/practice-forest-ready.png" "$DIR/practice-forest-transition.png" ||
+if cmp -s "$DIR/practice-forest-ready.png" "$DIR/practice-forest-greeting.png" ||
+   cmp -s "$DIR/practice-forest-ready.png" "$DIR/practice-forest-transition.png" ||
    cmp -s "$DIR/practice-forest-transition.png" "$DIR/practice-forest-squeeze.png" ||
    cmp -s "$DIR/practice-forest-squeeze.png" "$DIR/practice-forest-release.png"; then
     echo "Practice animation did not render distinct frames through the transition." >&2

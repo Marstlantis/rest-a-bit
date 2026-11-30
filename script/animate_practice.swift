@@ -4,8 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import simd
 
-private let side = 264
-private let frameCount = 25
+private let side = 248
 private let space = CGColorSpace(name: CGColorSpace.sRGB)!
 private typealias Point = SIMD2<Float>
 private typealias Pixel = SIMD4<Float>
@@ -14,23 +13,25 @@ enum BakeError: Error { case arguments, image(URL), output(URL) }
 
 private struct TailRig {
     let root: Point
-    let turn: Float
-    let tipMotion: Point
+    let angle: Float
     let footLine: Float
 
     func velocity(at point: Point) -> Point {
-        let alongTail = smoothStep((root.x - point.x) / 0.29)
-        let aboveFeet = 1 - smoothStep((point.y - footLine) / 0.14)
+        let weight = smoothStep((root.x - point.x) / 0.18)
+        let abovePaws = 1 - smoothStep((point.y - footLine) / 0.07)
         let radius = point - root
-        let rotation = Point(-radius.y, radius.x) * turn
-        return (rotation + tipMotion) * alongTail * aboveFeet
+        return Point(-radius.y, radius.x) * (weight * abovePaws)
+    }
+
+    func swing(at time: Float) -> Float {
+        if time < 0.34 { return -0.52 * angle * smoothStep(time / 0.34) }
+        return angle * (-0.52 + 1.52 * smoothStep((time - 0.34) / 0.66))
     }
 }
 
 private let rigs: [String: TailRig] = [
-    "curl": TailRig(root: Point(0.48, 0.55), turn: 0.27, tipMotion: Point(0.046, 0.012), footLine: 0.68),
-    "low": TailRig(root: Point(0.49, 0.56), turn: -0.24, tipMotion: Point(0.050, 0.033), footLine: 0.69),
-    "sway": TailRig(root: Point(0.50, 0.55), turn: 0.19, tipMotion: Point(-0.032, -0.038), footLine: 0.68),
+    "sitting": TailRig(root: Point(0.50, 0.825), angle: 0.095, footLine: 1),
+    "standing": TailRig(root: Point(0.45, 0.665), angle: 0.11, footLine: 0.79),
 ]
 
 private func smoothStep(_ value: Float) -> Float {
@@ -64,9 +65,9 @@ private func load(_ url: URL) throws -> [Pixel] {
     }
     let extent = maximum - minimum
     guard extent.x > 0, extent.y > 0 else { throw BakeError.image(url) }
-    let fit = min(222 / extent.x, 224 / extent.y)
+    let fit = min((Float(side) * 0.80) / extent.x, (Float(side) * 0.84) / extent.y)
     let center = (minimum.x + maximum.x) / 2
-    let offset = Point(Float(side - 1) / 2 - center * fit, 244 - maximum.y * fit)
+    let offset = Point(Float(side - 1) / 2 - center * fit, Float(side - 1) * 0.93 - maximum.y * fit)
     return (0..<drawing.count).map { index in
         let point = Point(Float(index % side), Float(index / side))
         return sample(drawing, at: ((point - offset) / fit) / Float(side - 1))
@@ -97,16 +98,18 @@ private func save(_ pixels: [Pixel], to url: URL) throws {
 
 private func bake(_ drawing: [Pixel], rig: TailRig, to folder: URL) throws {
     let unit = Float(side - 1)
-    for index in 0..<frameCount {
-        let amount = smoothStep(Float(index) / Float(frameCount - 1))
+    // The resting drawing already occupies frame 0, so the release reuses it at the end.
+    let squeeze = (0...17).map { rig.swing(at: Float($0) / 17) }
+    let release = (1..<12).map { rig.angle * (1 - smoothStep(Float($0) / 12)) }
+    for (index, angle) in (squeeze + release).enumerated() {
         let frame = (0..<drawing.count).map { offset -> Pixel in
             let point = Point(Float(offset % side), Float(offset / side)) / unit
-            guard amount > 0, point.x < rig.root.x, point.y < rig.footLine + 0.14 else { return drawing[offset] }
-            // Backtrace through small steps of one smooth field. The same fur texture spans
-            // the tail and hip, with zero displacement where the tail joins the body.
+            guard angle != 0, rig.velocity(at: point) != .zero else { return drawing[offset] }
+            // One continuous texture bends at the tail root. The outer plume swings as
+            // a group and the pixels behind the root stay pinned.
             var source = point
             for _ in 0..<8 {
-                source -= rig.velocity(at: source) * (amount / 8)
+                source -= rig.velocity(at: source) * (angle / 8)
             }
             return sample(drawing, at: source)
         }
@@ -116,7 +119,7 @@ private func bake(_ drawing: [Pixel], rig: TailRig, to folder: URL) throws {
 
 let args = CommandLine.arguments
 guard args.count == 4, let rig = rigs[args[1]] else {
-    FileHandle.standardError.write(Data("Usage: animate_practice curl|low|sway DRAWING.png OUTPUT_DIRECTORY\n".utf8))
+    FileHandle.standardError.write(Data("Usage: animate_practice sitting|standing DRAWING.png OUTPUT_DIRECTORY\n".utf8))
     throw BakeError.arguments
 }
 try bake(load(URL(fileURLWithPath: args[2])), rig: rig, to: URL(fileURLWithPath: args[3]))

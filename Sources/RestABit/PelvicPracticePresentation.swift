@@ -5,27 +5,19 @@ import SwiftUI
 import RestABitCore
 
 enum PelvicPracticeMotion: String, CaseIterable {
-    case curl, low, sway
+    case sitting, standing
 
     func frames(motion: Bool = true) -> [CGImage] {
         guard let url = Bundle.module.url(forResource: rawValue, withExtension: "webp",
                                           subdirectory: "Assets/PelvicPractice"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let color = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return [] }
         let count = CGImageSourceGetCount(source)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        let rgba = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         var result: [CGImage] = []
-        for index in 0..<(motion ? count : min(count, 1)) {
+        let animated = motion && count == PelvicPracticeTiming.foxFrameCount
+        for index in 0..<(animated ? count : min(count, 1)) {
             let frame: CGImage? = autoreleasepool {
-                // WebP frames can use different byte layouts. Give the still and animated
-                // contents the same explicit format before handing them to Core Animation.
-                guard let image = CGImageSourceCreateImageAtIndex(source, index, options),
-                      let bitmap = CGContext(data: nil, width: image.width, height: image.height,
-                                             bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                                             space: color, bitmapInfo: rgba) else { return nil }
-                bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-                return bitmap.makeImage()
+                CGImageSourceCreateImageAtIndex(source, index, options).flatMap { ArtworkBitmap.sRGBFrame($0) }
             }
             guard let frame else {
                 return Array(result.prefix(1))
@@ -90,7 +82,7 @@ final class PelvicPracticePresentation {
         stage.hasShadow = false
         stage.ignoresMouseEvents = true
         let pixelScale = screen.backingScaleFactor
-        let forest = Bundle.module.url(forResource: "pelvicForest", withExtension: "png", subdirectory: "Assets")
+        let forest = Bundle.module.url(forResource: "pelvicForest", withExtension: "webp", subdirectory: "Assets")
             .flatMap { ArtworkBitmap.load($0, maxPixelSize: Int(ceil(width * pixelScale))) }
         let foxPixels = Int(ceil(height * pixelScale))
         let frames = style.frames(motion: motion)
@@ -191,6 +183,7 @@ private struct PracticeFox: NSViewRepresentable {
 private final class PracticeFoxView: NSView {
     private let frames: [CGImage]
     private var animationStart: TimeInterval?
+    private var greeted = false
 
     init(frames: [CGImage]) {
         self.frames = frames
@@ -204,18 +197,34 @@ private final class PracticeFoxView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, frames.count == PelvicPracticeTiming.foxFrameCount, !greeted else { return }
+        greeted = true
+        let start = CACurrentMediaTime() + PelvicPracticeTiming.foxInvitationDelay
+        animate(PelvicPracticeTiming.foxInvitationKeyframes(),
+                duration: PelvicPracticeTiming.foxInvitationDuration, at: start, forKey: "practice.greeting")
+    }
+
     func play(startedAt: TimeInterval) {
-        guard frames.count > 1, animationStart != startedAt, let layer else { return }
+        guard frames.count == PelvicPracticeTiming.foxFrameCount, animationStart != startedAt else { return }
         animationStart = startedAt
-        let timeline = PelvicPracticeTiming.foxKeyframes(frameCount: frames.count)
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        let start = CACurrentMediaTime() - elapsed + PelvicPracticeTiming.prepareSeconds
+        animate(PelvicPracticeTiming.foxExerciseKeyframes(), duration: PelvicPracticeTiming.exerciseSeconds,
+                at: start, forKey: "practice.poses")
+    }
+
+    private func animate(_ timeline: [(time: TimeInterval, frame: Int)], duration: TimeInterval,
+                         at start: TimeInterval, forKey key: String) {
+        guard let layer else { return }
         let animation = CAKeyframeAnimation(keyPath: "contents")
         animation.values = timeline.map { frames[$0.frame] }
-        animation.keyTimes = timeline.map { NSNumber(value: $0.time / PelvicPracticeTiming.duration) } + [1]
+        animation.keyTimes = timeline.map { NSNumber(value: $0.time / duration) } + [1]
         animation.calculationMode = .discrete
-        animation.duration = PelvicPracticeTiming.duration
-        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
-        animation.beginTime = layer.convertTime(CACurrentMediaTime() - elapsed, from: nil)
-        layer.add(animation, forKey: "practice.poses")
+        animation.duration = duration
+        animation.beginTime = layer.convertTime(start, from: nil)
+        layer.add(animation, forKey: key)
     }
 }
 
