@@ -50,7 +50,13 @@ Rest a Bit is a macOS menu bar app with an animated fox that reminds you to look
 
 ## 实验功能
 
-「设置 → 实验功能 → 肩颈放松」可试做，也可开启定时拉伸提醒。拉伸可直接跟图做，耳机活动提醒可单独开启。
+### 肩颈放松
+
+在「设置 → 实验功能 → 肩颈放松」点「试做」，也可开启定时提醒，每 150 分钟有效工作时间提醒一次。跟练无需耳机，一轮约 2 分钟，包含脊柱热身、手肘画圈、颈部侧弯、前屈、后仰、简化牛面式、动态夹肘和手肘开合。颈部侧弯和简化牛面式每侧各 12 秒。
+
+久坐工作时，短暂停下来换个姿势、轻轻活动肩颈，能让长时间维持同一姿势的肌肉休息一下。一项针对有持续颈痛的办公室人群的随机试验发现，在工位姿势指导之外加上每天两次、每周五天的颈肩拉伸，持续四周后，颈痛和颈部功能的改善幅度更大。歇哈嘛的两分钟跟练用于工作间隙的短休息。[OSHA 工位指南](https://www.osha.gov/etools/computer-workstations/work-process) · [办公室人群颈肩拉伸试验](https://journals.sagepub.com/doi/10.1177/0269215515575747)
+
+动作放慢，做到舒服的幅度即可。出现疼痛加重时请停下。狐狸动作参考了办公室肩颈拉伸图。[So Fit Easy 动作参考](https://www.facebook.com/sofiteasy/posts/1606647431509148/) · [NHS 颈部活动指南](https://www.berkshirehealthcare.nhs.uk/advice/neck-pain) · [插图说明](Support/Artwork.md#肩颈跟练图)
 
 ### 开启 AirPods 活动提醒
 
