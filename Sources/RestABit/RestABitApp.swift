@@ -20,58 +20,75 @@ enum RestABitApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private enum Block: Hashable { case sleep, displaySleep, lock, inactiveSession }
 
-    private let log = Logger(subsystem: "local.restabit.app", category: "reminder")
-    private let preferences: Preferences
+    let log = Logger(subsystem: "local.restabit.app", category: "reminder")
+    let preferences: Preferences
     private let loginAtStartup = LoginAtStartup()
+    let headphoneMonitor: HeadphoneMotionMonitor
     private let foregroundProtection = ForegroundProtection()
-    private var schedule: ReminderSchedule
-    private var art: FoxArt?
-    private var item: NSStatusItem?
-    private var statusMenuIsOpen = false
-    private var statusFillStep: Int?
-    private let menu = NSMenu()
-    private var settings: NSWindow?
+    var schedule: ReminderSchedule
+    private(set) var art: FoxArt?
+    private(set) var item: NSStatusItem?
+    private(set) var statusMenuIsOpen = false
+    private(set) var statusFillStep: Int?
+    let menu = NSMenu()
+    private(set) var aboutWindow: NSWindow?
+    private(set) var settings: NSWindow?
     private var settingsFrame: CGRect?
-    private var timer: Timer?
     private var blocks: Set<Block> = []
-    private var nextPresentation: Double = 0
-    private var previousEdge: EntranceOrigin?
-    private var previousEdgeMotion: EdgeMotion?
+    var nextPresentation: Double = 0
+    var previousEdge: EntranceOrigin?
+    var previousEdgeMotion: EdgeMotion?
     private var previousBlinkMotion: BlinkMotion?
     private var previousPelvicMotion: PelvicPracticeMotion?
-    private var previousRestScene: RestScene?
-    private var random = SeededRandom(seed: UInt64.random(in: .min ... .max))
-    private var nudge: NudgePresentation?
-    private var blink: BlinkPresentation?
-    private var pelvicPractice: PelvicPracticePresentation?
+    var previousRestScene: RestScene?
+    var random = SeededRandom(seed: UInt64.random(in: .min ... .max))
+    private(set) var nudge: NudgePresentation?
+    private(set) var blink: BlinkPresentation?
+    private(set) var headphoneNudge: BlinkPresentation?
+    private(set) var pelvicPractice: PelvicPracticePresentation?
+    private(set) var shoulderPractice: ShoulderRelaxationPresentation?
     private var retreat: NudgePresentation?
-    private var rest: RestPresentation?
-    private var fadingRest: RestPresentation?
-    private var deadline: DispatchWorkItem?
-    private var pendingCommit: ReminderBatch?
+    private(set) var rest: RestPresentation?
+    private(set) var fadingRest: RestPresentation?
+    private let deadline = PresentationDeadline()
+    private let headphoneDeadline = PresentationDeadline()
+    private var pendingCommit: (batch: ReminderBatch, eyeBreakDuration: TimeInterval)?
     private var testing = false
+    #if DEBUG
+    var probeFixturePID: pid_t?
+    #endif
 
     override init() {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         testing = arguments.contains("--ui-probe") || arguments.contains("--memory-probe")
         #endif
-        preferences = Preferences(defaults: testing ? nil : .standard)
+        let preferences = Preferences(defaults: testing ? nil : .standard)
+        self.preferences = preferences
+        headphoneMonitor = HeadphoneMotionMonitor(preferences: preferences)
         schedule = ReminderSchedule(rules: preferences.rules)
         super.init()
     }
 
-    private var now: Double { ProcessInfo.processInfo.systemUptime }
-    private var workspace: NSWorkspace { .shared }
+    var now: Double { ProcessInfo.processInfo.systemUptime }
+    private var inputIdleTime: TimeInterval {
+        #if DEBUG
+        if testing { return 0 }
+        #endif
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState,
+                                                        eventType: CGEventType(rawValue: UInt32.max)!)
+    }
+    var workspace: NSWorkspace { .shared }
     private var reducedMotion: Bool { workspace.accessibilityDisplayShouldReduceMotion }
     private var presentationAvailable: Bool {
-        nudge == nil && blink == nil && pelvicPractice == nil && rest == nil && retreat == nil && fadingRest == nil && blocks.isEmpty
+        nudge == nil && blink == nil && pelvicPractice == nil && shoulderPractice == nil
+            && rest == nil && retreat == nil && fadingRest == nil && blocks.isEmpty
     }
     private var isExcluded: Bool {
         foregroundProtection.isExcluded(workspace.frontmostApplication, exclusions: preferences.excluded)
     }
 
-    private func pauseReason(for application: NSRunningApplication? = nil,
+    func pauseReason(for application: NSRunningApplication? = nil,
                              refresh: Bool = false) -> ForegroundProtection.Reason? {
         foregroundProtection.reason(for: application ?? workspace.frontmostApplication,
                                     exclusions: preferences.excluded,
@@ -83,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         art = FoxArt()
         if art == nil { log.error("Required fox artwork could not load") }
         preferences.changed = { [weak self] in self?.applyPreferences() }
+        headphoneMonitor.signalLost = { [weak self] in self?.dismissHeadphoneNudge() }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.menu = menu
         menu.delegate = self
@@ -96,7 +114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         timer.tolerance = 0.18
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
         tick()
 
         #if DEBUG
@@ -108,27 +125,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         #endif
     }
 
-    private func tick(activatedApplication: NSRunningApplication? = nil) {
+    func tick(activatedApplication: NSRunningApplication? = nil) {
         guard blocks.isEmpty else { return }
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState,
-                                                          eventType: CGEventType(rawValue: UInt32.max)!)
+        let idle = inputIdleTime
         let time = now
         let reason = pauseReason(for: activatedApplication)
-        let practicing = pelvicPractice?.isRunning == true
+        let practicing = pelvicPractice?.isRunning == true || shoulderPractice?.isRunning == true
         schedule.advance(to: time, idle: idle, excluded: reason != nil, resting: rest != nil || practicing)
         let scheduledNudge = nudge.map { !$0.preview && !$0.demo } ?? false
+        // The two-minute guide is an active break even when there is no keyboard or mouse input.
+        let scheduledShoulderToCancel = shoulderPractice.map { !$0.preview && (reason != nil || !$0.isRunning) } ?? false
         if (reason != nil || idle >= ReminderSchedule.idlePauseAfter),
-           scheduledNudge || blink?.preview == false || pelvicPractice?.preview == false {
+           scheduledNudge || blink?.preview == false || pelvicPractice?.preview == false || scheduledShoulderToCancel {
             cancelPresentation(cooldown: 0)
         }
         let clockSuspended = reason != nil || schedule.pausedUntil != nil ||
             idle >= ReminderSchedule.idlePauseAfter || (rest != nil && pendingCommit == nil) || practicing
         updateStatusIcon(at: time, suspended: clockSuspended)
         updateStatusHover(at: time, suspended: clockSuspended)
-        guard reason == nil, presentationAvailable,
-              time >= nextPresentation,
-              let batch = schedule.due(now: time) else { return }
-        show(batch: batch)
+        // A verified live stream can stay active while the user reads without keyboard input.
+        let atDesk = reason == nil && schedule.pausedUntil == nil && rest == nil
+            && pelvicPractice == nil && shoulderPractice == nil
+        headphoneMonitor.configure(enabled: preferences.headphoneMovementReminders && !testing, availableAtDesk: atDesk)
+        guard reason == nil, presentationAvailable, time >= nextPresentation else { return }
+        let allowsHeadphoneCue = atDesk && headphoneNudge == nil
+            && (settings?.isKeyWindow != true || headphoneMonitor.isTestingCue)
+        let presentation = schedule.nextPresentation(
+            now: time, idle: idle, allowsHeadphoneCue: allowsHeadphoneCue,
+            headphoneCueIsDue: headphoneMonitor.shouldRemind(at: time, minutes: preferences.headphoneMovementMinutes)
+        )
+        switch presentation {
+        case .scheduled(let batch):
+            show(batch: batch)
+        case .headphoneMovement:
+            if showHeadphoneNudge() { headphoneMonitor.markReminded(at: time) }
+        case nil:
+            break
+        }
     }
 
     private func updateStatusLabel() {
@@ -136,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         updateStatusIcon(at: now, suspended: true, force: true)
     }
 
-    private func updateStatusHover(at time: TimeInterval, suspended: Bool) {
+    func updateStatusHover(at time: TimeInterval, suspended: Bool) {
         guard !statusMenuIsOpen, blocks.isEmpty, let button = item?.button else { return }
         let title = statusHoverTitle(at: time, suspended: suspended)
         // Keep AppKit's tooltip registration intact while the text is the same.
@@ -144,25 +177,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func statusHoverTitle(at time: TimeInterval, suspended: Bool) -> String {
-        if rest != nil || pelvicPractice?.isRunning == true { return Copy.text("休息中", "On a break") }
+        if rest != nil || pelvicPractice?.isRunning == true || shoulderPractice?.isRunning == true {
+            return Copy.text("休息中", "On a break")
+        }
         if suspended {
             return Copy.text("提醒已暂停", "Reminders paused")
         }
-        guard let (reminder, seconds) = schedule.nextScreenBreak(now: time) else {
+        guard let (reminder, remaining) = schedule.nextScreenBreak(now: time) else {
             return Copy.text("休息提醒已关闭", "Break reminders off")
         }
         let action = reminder == .stand ? "站起来" : "远眺"
         let actionEnglish = reminder == .stand ? "Stand up" : "Look away"
-        if seconds == 0 { return Copy.text("该\(action)啦", "\(actionEnglish) now") }
-        if seconds < 60 { return Copy.text("不到 1 分钟后\(action)", "\(actionEnglish) in under 1 min") }
-        let minutes = Int(ceil(seconds / 60))
-        return Copy.text("\(minutes) 分钟后\(action)", "\(actionEnglish) in \(minutes) min")
+        let delay = schedule.presentationDelay(for: remaining, now: time, notBefore: nextPresentation)
+        if delay == 0 { return Copy.text("该\(action)啦", "\(actionEnglish) now") }
+        let countdown = reminderCountdown(delay)
+        return Copy.text("\(countdown)后\(action)", "\(actionEnglish) in \(countdown)")
     }
 
-    private func updateStatusIcon(at time: TimeInterval, suspended: Bool, force: Bool = false) {
+    private func reminderCountdown(_ delay: TimeInterval) -> String {
+        if delay == 0 { return Copy.text("现在", "Now") }
+        if delay < 60 {
+            let seconds = Int(ceil(delay))
+            return Copy.text("\(seconds) 秒", "\(seconds) sec")
+        }
+        let minutes = Int(ceil(delay / 60))
+        return Copy.text("\(minutes) 分钟", "\(minutes) min")
+    }
+
+    func updateStatusIcon(at time: TimeInterval, suspended: Bool, force: Bool = false) {
         guard let button = item?.button else { return }
         let step: Int?
-        if preferences.showMenuBarProgress, let progress = schedule.nextScreenBreakProgress(now: time) {
+        if preferences.showMenuBarProgress, let progress = schedule.nextScreenBreakProgress(now: time, notBefore: nextPresentation) {
             let showingNudge = nudge.map { !$0.preview && !$0.demo && $0.batch.main.usesEdgeEntrance } ?? false
             let showingRest = rest != nil && pendingCommit != nil
             let fill = showingNudge || showingRest ? 1 : progress
@@ -182,9 +227,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             Copy.language = preferences.language
             updateStatusLabel()
             settings?.title = Copy.settingsTitle
+            if let aboutWindow, let host = aboutWindow.contentView as? NSHostingView<AboutView> {
+                aboutWindow.title = AboutView.title
+                host.rootView = AboutView(chinese: Copy.chinese)
+                aboutWindow.setContentSize(host.fittingSize)
+            }
             nudge?.refreshCopy()
             blink?.refreshCopy()
+            headphoneNudge?.refreshCopy()
             pelvicPractice?.refreshCopy()
+            shoulderPractice?.refreshCopy()
             menuNeedsUpdate(menu)
         }
         let affectedNudge = nudge.flatMap { presentation in
@@ -193,21 +245,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let affectedBlink = blink?.preview == false && schedule.rules[.blink] != preferences.rules[.blink]
         let affectedPractice = pelvicPractice?.preview == false &&
             schedule.rules[.pelvicFloor] != preferences.rules[.pelvicFloor]
+        let affectedShoulders = shoulderPractice?.preview == false &&
+            schedule.rules[.shoulders] != preferences.rules[.shoulders]
         for (kind, rule) in preferences.rules { schedule.update(rule, for: kind) }
-        if affectedNudge || affectedBlink || affectedPractice {
+        if affectedNudge || affectedBlink || affectedPractice || affectedShoulders {
             cancelPresentation()
         }
         tick()
     }
 
     @discardableResult
-    private func show(batch: ReminderBatch, preview: Bool = false, forcedEdge: EntranceOrigin? = nil,
+    func show(batch: ReminderBatch, preview: Bool = false, forcedEdge: EntranceOrigin? = nil,
                       demo: Bool = false, dismissOnly: Bool = false,
                       preferredScreen: NSScreen? = nil, samplePointer: CGPoint? = nil) -> Bool {
         guard presentationAvailable, preview || demo || pauseReason(refresh: true) == nil else { return false }
         let pointer = samplePointer ?? NSEvent.mouseLocation
         guard let screen = preferredScreen ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return false }
+        dismissHeadphoneNudge()
         if batch.main == .pelvicFloor { return showPelvicPractice(on: screen, preview: preview || demo) }
+        if batch.main == .shoulders { return showShoulderRelaxation(on: screen, preview: preview || demo) }
         if batch.main == .blink {
             let style = nextVariant(preference: preferences.blinkMotion, rotating: .rotate,
                                     choices: BlinkMotion.variants, previous: previousBlinkMotion)
@@ -217,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             blink = presentation
             presentation.show()
             if !preview && !demo { schedule.finish(batch) }
-            after(Reminder.blink.presentationSeconds) { [weak self] in self?.dismissBlink() }
+            deadline.schedule(.blink, after: Reminder.blink.presentationSeconds) { [weak self] in self?.dismissBlink() }
             return true
         }
 
@@ -253,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         presentation.showEntrance()
         log.info("Heads-up shown, edge: \(landing?.origin.rawValue ?? "card", privacy: .public)")
         if presentation.entranceDuration > 0 {
-            after(presentation.entranceDuration) { [weak self, weak presentation] in
+            deadline.schedule(.nudge, after: presentation.entranceDuration) { [weak self, weak presentation] in
                 guard let self, let presentation, nudge === presentation else { return }
                 reveal(presentation)
             }
@@ -271,14 +327,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return choices.randomElement(using: &random) ?? preference
     }
 
-    private func reveal(_ presentation: NudgePresentation) {
+    func reveal(_ presentation: NudgePresentation) {
         if !presentation.preview, !presentation.demo, pauseReason(refresh: true) != nil {
             cancelPresentation(cooldown: 0)
             return
         }
         presentation.showCard(animated: !reducedMotion && presentation.entranceDuration > 0)
         let seconds: Double = presentation.preview ? 6 : (presentation.batch.main == .water ? 12 : 10)
-        after(seconds) { [weak self, weak presentation] in
+        deadline.schedule(.nudge, after: seconds) { [weak self, weak presentation] in
             guard let self, let presentation, nudge === presentation else { return }
             if !presentation.preview, !presentation.demo, pauseReason(refresh: true) != nil {
                 cancelPresentation(cooldown: 0)
@@ -289,7 +345,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                !isExcluded, presentation.frontmostPID == workspace.frontmostApplication?.processIdentifier {
                 confirmNudge()
             } else {
-                if !presentation.preview && !presentation.demo { schedule.finish(presentation.batch) }
+                if !presentation.preview && !presentation.demo {
+                    schedule.finish(ReminderBatch(main: presentation.batch.main))
+                }
                 dismissNudge(animated: true)
             }
         }
@@ -303,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         let batch = nudge.batch
         if nudge.preview || nudge.dismissOnly || batch.main == .water {
-            if !nudge.preview && !nudge.demo { schedule.finish(batch) }
+            if !nudge.preview && !nudge.demo { schedule.finish(ReminderBatch(main: batch.main)) }
             dismissNudge(animated: true)
         } else {
             let screen = nudge.screen
@@ -319,10 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         updateStatusIcon(at: now, suspended: false)
     }
 
-    private func dismissNudge(animated: Bool) {
-        deadline?.cancel()
-        deadline = nil
+    func dismissNudge(animated: Bool) {
         guard let presented = nudge else { return }
+        deadline.cancel(.nudge)
         nudge = nil
         if !presented.preview && !presented.demo { leaveReminderGap(after: now) }
         if animated && !reducedMotion {
@@ -336,13 +393,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    private func dismissBlink() {
+    func dismissBlink() {
         guard let blink else { return }
         self.blink = nil
-        deadline?.cancel()
-        deadline = nil
+        deadline.cancel(.blink)
         blink.close()
         if !blink.preview { leaveReminderGap(after: now) }
+    }
+
+    @discardableResult
+    func showHeadphoneNudge() -> Bool {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+        else { return false }
+        let presentation = BlinkPresentation(screen: screen, art: art, motion: !reducedMotion,
+                                             style: .hop, preview: false, cue: .movement)
+        headphoneNudge = presentation
+        presentation.show()
+        headphoneDeadline.schedule(.blink, after: BlinkPresentation.Cue.movement.duration) { [weak self] in
+            self?.dismissHeadphoneNudge()
+        }
+        return true
+    }
+
+    func dismissHeadphoneNudge() {
+        guard let headphoneNudge else { return }
+        self.headphoneNudge = nil
+        headphoneDeadline.cancel(.blink)
+        headphoneNudge.close()
     }
 
     private func showPelvicPractice(on screen: NSScreen, preview: Bool) -> Bool {
@@ -358,41 +435,117 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if !preview {
             schedule.notePresentation(.pelvicFloor, now: now)
             schedule.finish(ReminderBatch(main: .pelvicFloor))
-            after(Reminder.pelvicFloor.presentationSeconds) { [weak self] in self?.dismissPelvicPractice() }
+            deadline.schedule(.practice, after: Reminder.pelvicFloor.presentationSeconds) { [weak self] in
+                self?.dismissPelvicPractice()
+            }
         }
         return true
     }
 
-    private func startPelvicPractice() {
+    func startPelvicPractice() {
         guard let practice = pelvicPractice, !practice.isRunning else { return }
         guard practice.preview || pauseReason(refresh: true) == nil else {
             dismissPelvicPractice()
             return
         }
         let time = now
-        schedule.advance(to: time, idle: 0, excluded: false, resting: true)
+        schedule.advance(to: time, idle: inputIdleTime, excluded: false, resting: true)
         practice.start(at: time)
-        after(PelvicPracticeTiming.duration + 2.5) { [weak self] in self?.dismissPelvicPractice() }
+        deadline.schedule(.practice, after: PelvicPracticeTiming.duration + 2.5) { [weak self] in
+            self?.dismissPelvicPractice()
+        }
     }
 
-    private func dismissPelvicPractice() {
+    func dismissPelvicPractice() {
         guard let practice = pelvicPractice else { return }
         pelvicPractice = nil
-        deadline?.cancel()
-        deadline = nil
+        deadline.cancel(.practice)
         let time = now
-        if practice.isRunning { schedule.advance(to: time, idle: 0, excluded: pauseReason() != nil, resting: true) }
+        if practice.isRunning {
+            schedule.advance(to: time, idle: inputIdleTime, excluded: pauseReason() != nil, resting: false)
+        }
         if !practice.preview || practice.isRunning { leaveReminderGap(after: time) }
         practice.close()
     }
 
-    @objc private func takeBreak() {
+    private func showShoulderRelaxation(on screen: NSScreen, preview: Bool) -> Bool {
+        guard let practice = ShoulderRelaxationPresentation(
+            screen: screen, motion: !reducedMotion, preview: preview,
+            start: { [weak self] in self?.startShoulders() },
+            next: { [weak self] in self?.advanceShoulders() },
+            snooze: { [weak self] in self?.answerShoulders(snooze: true) },
+            dismiss: { [weak self] in self?.answerShoulders() }
+        ) else { return false }
+        shoulderPractice = practice
+        practice.show()
+        if !preview {
+            schedule.notePresentation(.shoulders, now: now)
+            deadline.schedule(.shoulders, after: Reminder.shoulders.presentationSeconds) { [weak self] in
+                self?.answerShoulders()
+            }
+        }
+        return true
+    }
+
+    func startShoulders() {
+        guard let practice = shoulderPractice, !practice.isRunning, !practice.isClosing else { return }
+        guard practice.preview || pauseReason(refresh: true) == nil else {
+            dismissShoulders(animated: false)
+            return
+        }
+        let time = now
+        schedule.advance(to: time, idle: inputIdleTime, excluded: false, resting: true)
+        practice.start(at: time)
+        scheduleShouldersEnd(after: ShoulderRelaxationTiming.duration)
+    }
+
+    func advanceShoulders() {
+        guard let practice = shoulderPractice, practice.isRunning,
+              let remaining = practice.advanceStep(at: now) else { return }
+        scheduleShouldersEnd(after: remaining)
+    }
+
+    private func scheduleShouldersEnd(after remaining: TimeInterval) {
+        deadline.schedule(.shoulders, after: remaining) { [weak self] in
+            self?.answerShoulders()
+        }
+    }
+
+    func answerShoulders(snooze: Bool = false) {
+        guard let practice = shoulderPractice, !practice.isClosing else { return }
+        if !practice.preview {
+            let batch = ReminderBatch(main: .shoulders)
+            if snooze { schedule.snooze(batch, now: now) }
+            else if practice.isRunning { schedule.completeShoulderBreak(now: now) }
+            else { schedule.finish(batch) }
+        }
+        dismissShoulders(animated: true)
+    }
+
+    func dismissShoulders(animated: Bool) {
+        guard let practice = shoulderPractice else { return }
+        deadline.cancel(.shoulders)
+        let time = now
+        if practice.isRunning {
+            schedule.advance(to: time, idle: inputIdleTime, excluded: pauseReason() != nil, resting: false)
+        }
+        if !practice.preview || practice.isRunning { leaveReminderGap(after: time) }
+        practice.close(animated: animated) { [weak self, weak practice] in
+            guard let self, let practice, shoulderPractice === practice else { return }
+            shoulderPractice = nil
+        }
+    }
+
+    @objc func takeBreak() {
         if let nudge, !nudge.preview, !nudge.dismissOnly, nudge.batch.main != .water {
             confirmNudge()
             return
         }
-        if let nudge, !nudge.preview && !nudge.demo { schedule.finish(nudge.batch) }
+        if let nudge, nudge.dismissOnly, nudge.batch.main != .water, !nudge.preview, !nudge.demo {
+            schedule.finish(ReminderBatch(main: nudge.batch.main))
+        }
         dismissPelvicPractice()
+        dismissShoulders(animated: false)
         dismissBlink()
         dismissNudge(animated: false)
         retreat?.close()
@@ -401,21 +554,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         beginRest(batch: ReminderBatch(main: .look), screen: screen)
     }
 
-    private func beginRest(batch: ReminderBatch, screen: NSScreen, duration override: Double? = nil,
+    func beginRest(batch: ReminderBatch, screen: NSScreen, duration override: Double? = nil,
                            recordReminder: Bool = true) {
         guard rest == nil, fadingRest == nil, blocks.isEmpty, !isExcluded else { return }
-        let duration = override ?? batch.main.presentationSeconds
+        dismissHeadphoneNudge()
+        let duration = override ?? Double(preferences.breakSeconds(for: batch.main))
+        let restBatch = schedule.screenBreak(starting: batch.main)
         let scene = nextVariant(preference: preferences.restScene, rotating: .rotate,
                                 choices: RestScene.variants, previous: previousRestScene)
         previousRestScene = scene
-        let presentation = RestPresentation(batch: batch, screen: screen, art: art, duration: duration,
-                                            scene: scene, motion: !reducedMotion, ended: { [weak self] in self?.endRest(animated: false) })
+        let presentation = RestPresentation(batch: restBatch, screen: screen, art: art, duration: duration,
+                                            scene: scene, motion: !reducedMotion) { [weak self] dismissal in
+            guard let self, let rest else { return }
+            switch dismissal {
+            case .requested:
+                endRest(animated: false)
+            case .focusLost:
+                if rest.timing.remaining(at: now) == 0 {
+                    endRest(animated: false)
+                } else {
+                    cancelPresentation()
+                }
+            }
+        }
         rest = presentation
-        pendingCommit = recordReminder ? batch : nil
-        updateStatusIcon(at: now, suspended: !recordReminder)
+        pendingCommit = recordReminder ? (restBatch, Double(preferences.breakSeconds(for: .look))) : nil
+        let time = now
+        schedule.advance(to: time, idle: inputIdleTime, excluded: false, resting: true)
+        updateStatusIcon(at: time, suspended: !recordReminder)
         presentation.show()
         let endsAt = presentation.timing.endsAt
-        after(0.10) { [weak self, weak presentation] in
+        deadline.schedule(.rest, after: 0.10) { [weak self, weak presentation] in
             guard let self, let presentation, rest === presentation else { return }
             guard presentation.hasKeyboard else {
                 log.error("Break window did not receive keyboard focus")
@@ -425,25 +594,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 return
             }
             log.info("Break window became key")
-            after(max(0, endsAt - now)) { [weak self] in self?.endRest(animated: true) }
+            deadline.schedule(.rest, after: max(0, endsAt - now)) { [weak self] in
+                self?.endRest(animated: true)
+            }
         }
     }
 
     @objc private func closeRest() { endRest(animated: false) }
 
-    private func endRest(animated: Bool, countBreak: Bool = true) {
+    func endRest(animated: Bool, countBreak: Bool = true) {
         guard let presented = rest else { return }
+        let time = now
         rest = nil
-        deadline?.cancel()
-        deadline = nil
+        deadline.cancel(.rest)
+        schedule.advance(to: time, idle: inputIdleTime, excluded: isExcluded, resting: false)
         if countBreak, let pendingCommit {
-            schedule.finish(pendingCommit)
-            schedule.noteRestEnded(now: now)
-            leaveReminderGap(after: now)
+            let elapsed = presented.timing.duration - presented.timing.remaining(at: time)
+            schedule.completeScreenBreak(pendingCommit.batch, elapsed: elapsed,
+                                         eyeBreakDuration: pendingCommit.eyeBreakDuration, now: time)
+            leaveReminderGap(after: time)
         }
         pendingCommit = nil
-        updateStatusIcon(at: now, suspended: !countBreak || schedule.pausedUntil != nil)
-        schedule.advance(to: now, idle: 0, excluded: isExcluded, resting: true)
+        updateStatusIcon(at: time, suspended: !countBreak || schedule.pausedUntil != nil)
         if animated {
             fadingRest = presented
             presented.close(animated: true) { [weak self, weak presented] in
@@ -456,21 +628,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         log.info("Break window dismissed")
     }
 
-    private func after(_ seconds: Double, perform: @escaping () -> Void) {
-        deadline?.cancel()
-        let work = DispatchWorkItem(block: perform)
-        deadline = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
     private func leaveReminderGap(after time: TimeInterval) {
         nextPresentation = max(nextPresentation, time + 6)
     }
 
-    private func cancelPresentation(cooldown: Double = 30) {
+    func cancelPresentation(cooldown: Double = 30) {
         if nudge != nil { dismissNudge(animated: false) }
+        dismissHeadphoneNudge()
         dismissBlink()
         dismissPelvicPractice()
+        dismissShoulders(animated: false)
         retreat?.close()
         retreat = nil
         endRest(animated: false, countBreak: false)
@@ -479,9 +646,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         nextPresentation = now + cooldown
     }
 
-    @objc private func pause() {
+    @objc func pause() {
         schedule.setPause(until: now + 30 * 60)
         cancelPresentation(cooldown: 0)
+        tick()
     }
 
     @objc private func resume() {
@@ -496,7 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func previewWater() { show(batch: ReminderBatch(main: .water), preview: true) }
 
-    @objc private func previewPelvicPractice() {
+    @objc func previewPelvicPractice() {
         show(batch: ReminderBatch(main: .pelvicFloor), preview: true)
     }
 
@@ -509,7 +677,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    @objc private func openSettings() {
+    @objc private func openAbout() {
+        if aboutWindow == nil {
+            let host = NSHostingView(rootView: AboutView(chinese: Copy.chinese))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = AboutView.title
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentView = host
+            window.center()
+            aboutWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        aboutWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func openSettings() {
         loginAtStartup.refresh()
         if settings == nil {
             let screenHeight = NSScreen.main?.visibleFrame.height ?? 820
@@ -520,8 +704,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             window.title = Copy.settingsTitle
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SettingsView(preferences: preferences, loginAtStartup: loginAtStartup,
-                                                                       addApp: { [weak self] in self?.addExcludedApp() }))
+            window.contentView = NSHostingView(rootView: SettingsView(
+                preferences: preferences, loginAtStartup: loginAtStartup,
+                headphoneMonitor: headphoneMonitor,
+                runningApps: { [weak self] in self?.runningExcludedAppCandidates() ?? [] },
+                addRunningApp: { [weak self] in self?.applyExcludedApp($0) },
+                chooseApp: { [weak self] in self?.addExcludedApp() },
+                previewShoulders: { [weak self, weak window] in
+                    self?.show(batch: ReminderBatch(main: .shoulders), preview: true, preferredScreen: window?.screen)
+                }
+            ))
             if let settingsFrame, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(settingsFrame) }) {
                 window.setFrame(settingsFrame, display: false)
             } else {
@@ -534,7 +726,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === settings else { return }
+        guard let window = notification.object as? NSWindow else { return }
+        if window === aboutWindow { aboutWindow = nil }
+        guard window === settings else { return }
         settingsFrame = window.frame
         settings = nil
     }
@@ -554,19 +748,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    private func addExcludedAppAfterSheet(_ url: URL) {
+    func addExcludedAppAfterSheet(_ url: URL) {
         // Deliver the change after AppKit finishes updating the sheet and its parent.
         DispatchQueue.main.async { [weak self] in self?.applyExcludedApp(url) }
     }
 
-    private func applyExcludedApp(_ url: URL) {
+    func runningExcludedAppCandidates() -> [ExcludedApp] {
+        #if DEBUG
+        if testing {
+            let fixture = probeFixturePID.flatMap { NSRunningApplication(processIdentifier: $0) }
+            return ExcludedApp.runningCandidates(in: [fixture].compactMap { $0 }, excluding: preferences.excluded)
+        }
+        #endif
+        return ExcludedApp.runningCandidates(in: workspace.runningApplications, excluding: preferences.excluded)
+    }
+
+    func applyExcludedApp(_ url: URL) {
         let canonical = url.resolvingSymlinksInPath().standardizedFileURL
         guard let bundle = Bundle(url: canonical), let id = bundle.bundleIdentifier else { return }
         let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
             ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
             ?? canonical.deletingPathExtension().lastPathComponent
-        let app = ExcludedApp(id: id, name: name, bundlePath: canonical.path)
-        if let index = preferences.excluded.firstIndex(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) {
+        applyExcludedApp(ExcludedApp(id: id, name: name, bundlePath: canonical.path))
+    }
+
+    private func applyExcludedApp(_ app: ExcludedApp) {
+        if let index = preferences.excluded.firstIndex(where: { $0.id.caseInsensitiveCompare(app.id) == .orderedSame }) {
             if preferences.excluded[index] != app {
                 preferences.excluded[index] = app
             }
@@ -579,27 +786,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard menu === self.menu else { return }
         menu.removeAllItems()
         let protection = pauseReason()
+        let time = now
         let status: String
         if let paused = schedule.pausedUntil {
-            let minutes = max(1, Int(ceil((paused - now) / 60)))
+            let minutes = max(1, Int(ceil((paused - time) / 60)))
             status = Copy.text("已暂停 · \(minutes) 分钟", "Paused · \(minutes) min")
         } else if protection == .excluded {
             status = Copy.text("已为当前应用暂停", "Paused in this app")
         } else if protection == .fullScreen {
             status = Copy.text("全屏中，提醒已暂停", "Paused in full screen")
-        } else if let (reminder, time) = schedule.next(now: now) {
-            let minutes = max(0, Int(ceil(time / 60)))
-            status = Copy.text("下次提醒 · \(reminder.name) · \(minutes) 分钟", "Next · \(reminder.name) · \(minutes) min")
+        } else if let (reminder, remaining) = schedule.next(now: time) {
+            let delay = schedule.presentationDelay(for: remaining, now: time, notBefore: nextPresentation)
+            let countdown = reminderCountdown(delay)
+            status = Copy.text("下次提醒 · \(reminder.name) · \(countdown)", "Next · \(reminder.name) · \(countdown)")
         } else {
             status = Copy.text("提醒已关闭", "Reminders off")
         }
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
         if schedule.pausedUntil == nil, protection == nil,
-           let next = schedule.next(now: now), !next.0.usesEdgeEntrance,
-           let (reminder, time) = schedule.nextScreenBreak(now: now) {
-            let minutes = max(0, Int(ceil(time / 60)))
-            menu.addItem(withTitle: Copy.text("下次休息 · \(reminder.name) · \(minutes) 分钟",
-                                            "Next break · \(reminder.name) · \(minutes) min"),
+           let next = schedule.next(now: time), !next.0.usesEdgeEntrance,
+           let (reminder, remaining) = schedule.nextScreenBreak(now: time) {
+            let delay = schedule.presentationDelay(for: remaining, now: time, notBefore: nextPresentation)
+            let countdown = reminderCountdown(delay)
+            menu.addItem(withTitle: Copy.text("下次休息 · \(reminder.name) · \(countdown)",
+                                            "Next break · \(reminder.name) · \(countdown)"),
                          action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
@@ -643,6 +853,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         debugItem.submenu = debug
         menu.addItem(debugItem)
         #endif
+        add(AboutView.title, #selector(openAbout))
         add(Copy.quitTitle, #selector(quit), key: "q")
     }
 
@@ -661,7 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     #if DEBUG
-    @objc private func reseed() {
+    @objc func reseed() {
         random = SeededRandom(seed: 42)
         previousEdge = nil
         previousEdgeMotion = nil
@@ -734,550 +945,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         cancelPresentation(cooldown: 0)
         schedule.reset()
+        headphoneMonitor.configure(enabled: preferences.headphoneMovementReminders && !testing,
+                                   availableAtDesk: false)
     }
 
-    #if DEBUG
-    private func runMemoryProbe(_ output: URL, cycles: Int) {
-        guard let screen = NSScreen.main else { return }
-        Task { @MainActor in
-            var probe = MemoryProbe()
-            let pointer = CGPoint(x: screen.visibleFrame.minX + 16, y: screen.visibleFrame.minY + 16)
-            let edges = EntranceOrigin.allCases
-            reseed()
-            try? await Task.sleep(for: .seconds(2))
-            probe.sample("idle")
-
-            // Exercise every entrance once, then revisit all views to detect retained memory.
-            for cycle in 0..<cycles {
-                for kind in [Reminder.blink, .look, .water, .pelvicFloor] {
-                    let label = "\(cycle)-\(kind.rawValue)"
-                    let shown = show(batch: ReminderBatch(main: kind), preview: true,
-                                     forcedEdge: edges[cycle % edges.count], preferredScreen: screen, samplePointer: pointer)
-                    guard shown else {
-                        probe.sample("failed-\(label)")
-                        continue
-                    }
-                    if kind == .pelvicFloor { startPelvicPractice() }
-                    let sampleDelay = kind == .pelvicFloor && cycle == 0 ? 3_400 : 350
-                    try? await Task.sleep(for: .milliseconds(sampleDelay))
-                    probe.sample(label + "-moving")
-                    if cycle < edges.count && kind == .look {
-                        let remainder = max(0, (nudge?.entranceDuration ?? 0) - 0.10)
-                        try? await Task.sleep(for: .seconds(remainder))
-                        probe.sample(label + "-card")
-                    }
-                    dismissBlink()
-                    dismissNudge(animated: false)
-                    dismissPelvicPractice()
-                }
-
-                openSettings()
-                try? await Task.sleep(for: .milliseconds(300))
-                probe.sample("\(cycle)-settings")
-                settings?.close()
-                beginRest(batch: ReminderBatch(main: .look), screen: screen, duration: 5, recordReminder: false)
-                try? await Task.sleep(for: .milliseconds(650))
-                probe.sample("\(cycle)-rest")
-                if rest?.hasKeyboard != true { probe.sample("failed-\(cycle)-rest") }
-                endRest(animated: true)
-                try? await Task.sleep(for: .milliseconds(600))
-                probe.sample("\(cycle)-closed")
-            }
-
-            try? await Task.sleep(for: .seconds(5))
-            probe.sample("settled")
-            probe.write(to: output, screen: screen)
-            NSApp.terminate(nil)
-        }
-    }
-
-    private func verifyEdgePriority(screen: NSScreen, pointer: CGPoint) -> Bool {
-        let original = schedule
-        let originalEdge = previousEdge
-        let originalMotion = previousEdgeMotion
-        let originalRandom = random
-        defer {
-            dismissNudge(animated: false)
-            schedule = original
-            previousEdge = originalEdge
-            previousEdgeMotion = originalMotion
-            random = originalRandom
-        }
-
-        let rule = ReminderRule(minutes: 1)
-        schedule = ReminderSchedule(rules: [.look: rule, .blink: rule])
-        let time = now
-        schedule.advance(to: time - 300, idle: 0, excluded: false, resting: false)
-        schedule.advance(to: time - 241, idle: 0, excluded: false, resting: false)
-        schedule.advance(to: time - 5, idle: 235, excluded: false, resting: false)
-        schedule.advance(to: time - 1, idle: 0, excluded: false, resting: false)
-        schedule.advance(to: time, idle: 0, excluded: false, resting: false)
-        guard let batch = schedule.due(now: time),
-              show(batch: batch, forcedEdge: .left, preferredScreen: screen, samplePointer: pointer)
-        else { return false }
-        return nudge?.batch == ReminderBatch(main: .look) && blink == nil
-            && schedule.timeLeft(for: .blink, now: now) == 60
-    }
-
-    private func verifyNativeFullScreen(fixturePID: pid_t, output: URL) async -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: fixturePID),
-              pauseReason(for: app, refresh: true) == nil else { return false }
-        let command = output.appendingPathComponent("fullscreen-command.txt")
-        let state = output.appendingPathComponent("fullscreen-state.txt")
-        func wait(for expected: String) async -> Bool {
-            for _ in 0..<40 {
-                if (try? String(contentsOf: state, encoding: .utf8)) == expected { return true }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            return false
-        }
-
-        try? "enter".write(to: command, atomically: true, encoding: .utf8)
-        let didEnter = await wait(for: "fullscreen")
-        let detected = didEnter && pauseReason(for: app, refresh: true) == .fullScreen
-        let held = detected && !show(batch: ReminderBatch(main: .look))
-        preferences.pauseForFullScreen = false
-        let canDisable = pauseReason(for: app, refresh: true) == nil
-        preferences.pauseForFullScreen = true
-        try? "exit".write(to: command, atomically: true, encoding: .utf8)
-        let didExit = await wait(for: "windowed")
-        try? await Task.sleep(for: .milliseconds(150))
-        return held && canDisable && didExit && pauseReason(for: app, refresh: true) == nil
-    }
-
-    private func verifyMenuBarProgress() -> Bool {
-        guard !preferences.showMenuBarProgress, statusFillStep == nil, let button = item?.button else { return false }
-        let originalSchedule = schedule
-        defer {
-            schedule = originalSchedule
-            preferences.showMenuBarProgress = false
-        }
-
-        preferences.showMenuBarProgress = true
-        let time = now
-        schedule = ReminderSchedule(rules: [
-            .look: ReminderRule(minutes: 1),
-            .stand: ReminderRule(enabled: false, minutes: 60)
-        ])
-        schedule.advance(to: time - 30, idle: 0, excluded: false, resting: false)
-        schedule.advance(to: time, idle: 0, excluded: false, resting: false)
-        updateStatusIcon(at: time, suspended: false)
-        guard statusFillStep == StatusIcon.fillSteps / 2, button.image?.isTemplate == true else { return false }
-        let halfImage = button.image
-        updateStatusIcon(at: time, suspended: false)
-        guard halfImage === button.image else { return false }
-
-        schedule.advance(to: time + 30, idle: 0, excluded: false, resting: false)
-        updateStatusIcon(at: time + 30, suspended: true)
-        guard halfImage === button.image && statusFillStep == StatusIcon.fillSteps / 2 else { return false }
-        updateStatusIcon(at: time + 30, suspended: false)
-        guard statusFillStep == StatusIcon.fillSteps else { return false }
-
-        schedule.snooze(ReminderBatch(main: .look), now: time + 30)
-        updateStatusIcon(at: time + 30, suspended: false)
-        guard statusFillStep == 0 else { return false }
-        schedule.update(ReminderRule(enabled: false, minutes: 1), for: .look)
-        updateStatusIcon(at: time + 30, suspended: false)
-        return statusFillStep == nil && button.toolTip != Copy.name && button.image?.isTemplate == true
-    }
-
-    private func verifyStatusHover() -> Bool {
-        guard let button = item?.button, !preferences.showMenuBarProgress else { return false }
-        let originalSchedule = schedule
-        let originalLanguage = Copy.language
-        let time = now
-        defer {
-            schedule = originalSchedule
-            Copy.language = originalLanguage
-            tick()
-        }
-
-        Copy.language = .english
-        schedule = ReminderSchedule(rules: [.look: ReminderRule(minutes: 8)])
-        updateStatusHover(at: time, suspended: false)
-        guard button.toolTip == "Look away in 8 min" else { return false }
-        updateStatusHover(at: time, suspended: true)
-        guard button.toolTip == "Reminders paused" else { return false }
-
-        Copy.language = .chinese
-        schedule = ReminderSchedule(rules: [.stand: ReminderRule(minutes: 3)])
-        updateStatusHover(at: time, suspended: false)
-        guard button.toolTip == "3 分钟后站起来" else { return false }
-
-        var closedForMenu = false
-        let dismissMenu = Timer(timeInterval: 0.16, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.updateStatusHover(at: time, suspended: false)
-                closedForMenu = self.statusMenuIsOpen && button.toolTip == nil
-                self.menu.cancelTracking()
-            }
-        }
-        RunLoop.main.add(dismissMenu, forMode: .eventTracking)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
-
-        updateStatusHover(at: time, suspended: false)
-        return closedForMenu && !statusMenuIsOpen && button.toolTip == "3 分钟后站起来"
-    }
-
-    private func verifyPelvicPractice(on screen: NSScreen, output: URL) async -> Bool {
-        let originalLanguage = Copy.language
-        defer {
-            dismissPelvicPractice()
-            Copy.language = originalLanguage
-            menuNeedsUpdate(menu)
-        }
-        Copy.language = .english
-        menuNeedsUpdate(menu)
-        let englishMenu = menu.items.contains { $0.title == "Kegel Exercises…" && $0.action == #selector(previewPelvicPractice) }
-        guard PelvicPracticeMotion.allCases.allSatisfy({
-            $0.frames().count == PelvicPracticeTiming.foxFrameCount && $0.frames(motion: false).count == 1
-        }),
-              show(batch: ReminderBatch(main: .pelvicFloor), preview: true, preferredScreen: screen),
-              let practice = pelvicPractice else { return false }
-        try? await Task.sleep(for: .milliseconds(660))
-        let englishInvitation = practice.capture(in: output, label: "ready-english")
-        Copy.language = .chinese
-        practice.refreshCopy()
-        menuNeedsUpdate(menu)
-        let chineseNames = Reminder.pelvicFloor.name == "提肛" &&
-            menu.items.contains { $0.title == "提肛练习…" && $0.action == #selector(previewPelvicPractice) }
-        try? await Task.sleep(for: .milliseconds(260))
-        let greeting = practice.capture(in: output, label: "greeting")
-        try? await Task.sleep(for: .milliseconds(1_810))
-        let invitation = !practice.isRunning && practice.isCompactAndClickThrough &&
-            practice.capture(in: output, label: "ready")
-        startPelvicPractice()
-        try? await Task.sleep(for: .milliseconds(3_320))
-        let transition = practice.capture(in: output, label: "transition")
-        try? await Task.sleep(for: .milliseconds(790))
-        let contraction = practice.isRunning && practice.capture(in: output, label: "squeeze")
-        Copy.language = .english
-        practice.refreshCopy()
-        try? await Task.sleep(for: .milliseconds(150))
-        let englishContraction = practice.capture(in: output, label: "squeeze-english")
-        try? await Task.sleep(for: .milliseconds(3_030))
-        let release = practice.capture(in: output, label: "release")
-        dismissPelvicPractice()
-        return englishMenu && chineseNames && englishInvitation && englishContraction && greeting &&
-            invitation && transition && contraction && release && practice.isClosed
-    }
-
-    private func runProbe() {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let flag = arguments.firstIndex(of: "--ui-probe"), arguments.count > flag + 2,
-              let fixturePID = Int32(arguments[flag + 2]), let screen = NSScreen.main else {
-            log.error("UI probe needs an output directory, a fixture PID, and a screen")
-            return
-        }
-        let output = URL(fileURLWithPath: arguments[flag + 1], isDirectory: true)
-        Task { @MainActor in
-            var lines: [String] = []
-            let expectedName = Copy.chinese ? "歇哈嘛" : "Rest a Bit"
-            let expectedQuit = Copy.chinese ? "退出歇哈嘛" : "Quit Rest a Bit"
-            let menuBrandMatches = Bundle.main.bundleIdentifier == "local.restabit.app"
-                && item?.button?.toolTip != Copy.name
-                && item?.button?.image?.accessibilityDescription == expectedName
-                && menu.items.last?.title == expectedQuit
-            lines.append("Menu and application identity match: \(menuBrandMatches) [\(expectedName)]")
-            lines.append("Status icon hover does not show the app name: \(item?.button != nil && item?.button?.toolTip != Copy.name)")
-            lines.append("Optional menu-bar progress, pause, snooze and static fallback verified: \(verifyMenuBarProgress())")
-            lines.append("Synthetic previous settings migrate and persist: \(Preferences.verifyMigration())")
-            lines.append("Login item registration states verified without changing login items: \(LoginAtStartup.verifyTransitions())")
-            lines.append("Forward direction sprite sets loaded: \(art?.hasDirectionalGaits == true)")
-            reseed()
-            let frontmost = { self.workspace.frontmostApplication?.processIdentifier == fixturePID }
-            lines.append("Synthetic editor initially frontmost: \(frontmost())")
-            lines.append("Native status hover countdown, localization, pause and menu dismissal: \(verifyStatusHover())")
-            let fullScreenVerified = await verifyNativeFullScreen(fixturePID: fixturePID, output: output)
-            lines.append("Native full-screen pause, toggle, and exit verified: \(fullScreenVerified)")
-            let practice = await verifyPelvicPractice(on: screen, output: output)
-            lines.append("Centered pelvic practice waits for consent, renders both phases, and closes: \(practice)")
-            let fixtureURL = output.appendingPathComponent("Fixture.app")
-            applyExcludedApp(fixtureURL)
-            let liveExclusion = frontmost() && pauseReason(refresh: true) == .excluded
-                && !show(batch: ReminderBatch(main: .look))
-            lines.append("Automatic reminder held for the excluded foreground app: \(liveExclusion)")
-            preferences.excluded = []
-            let safe = screen.visibleFrame
-            let pointer = CGPoint(x: safe.midX, y: safe.midY)
-            let edgeStyles: [EntranceOrigin: EdgeMotion] = [
-                .left: .dash, .right: .hop, .bottom: .hop, .top: .peek,
-                .topLeft: .hop, .topRight: .peek, .bottomLeft: .dash, .bottomRight: .hop
-            ]
-            for edge in EntranceOrigin.allCases {
-                preferences.edgeMotion = edgeStyles[edge] ?? .dash
-                guard show(batch: ReminderBatch(main: .look), forcedEdge: edge,
-                           demo: true, preferredScreen: screen, samplePointer: pointer), let sample = nudge else {
-                    lines.append("\(edge.rawValue): failed to show")
-                    continue
-                }
-                var retainedFocus = frontmost()
-                var count = 0
-                let start = now
-                let frameCount = Int(ceil((sample.entranceDuration + 0.22) * 30))
-                for index in 0..<frameCount {
-                    let delay = start + Double(index) / 30 - now
-                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                    retainedFocus = retainedFocus && frontmost() && NSApp.keyWindow == nil
-                    let name = String(format: "%@-%03d.png", edge.rawValue, index)
-                    if sample.captureFox(to: output.appendingPathComponent(name)) { count += 1 }
-                }
-                let card = sample.captureCard(to: output.appendingPathComponent("card-\(edge.rawValue).png"))
-                lines.append("\(edge.rawValue): captured \(count) stage frames and card=\(card), kept editor frontmost=\(retainedFocus)")
-                lines.append("\(edge.rawValue): arrived at the center and kept animation click-through: \(sample.arrivesAtCenter && sample.usesCompactStage && count == frameCount)")
-                lines.append("\(edge.rawValue): slows down before stopping: \(sample.slowsBeforeArrival)")
-                lines.append("\(edge.rawValue): keeps forward heading: \(sample.keepsForwardHeading)")
-                lines.append("\(edge.rawValue): cue fits its own content: \(card && sample.cardFrame.width < 215 && sample.cardFitsLocalizedContent)")
-                if let stage = sample.stageFrame {
-                    let frame = sample.cardFrame
-                    let values: [CGFloat] = [
-                        safe.width, safe.height, stage.minX - safe.minX, safe.maxY - stage.maxY, stage.width, stage.height,
-                        frame.minX - safe.minX, safe.maxY - frame.maxY, frame.width, frame.height
-                    ]
-                    let metadata = values.map { String(Int($0.rounded())) }.joined(separator: " ")
-                        + " " + String(format: "%.3f", sample.entranceDuration) + "\n"
-                    try? metadata.write(to: output.appendingPathComponent("layout-\(edge.rawValue).txt"),
-                                        atomically: true, encoding: .utf8)
-                }
-                dismissNudge(animated: false)
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-            preferences.edgeMotion = .rotate
-            let originalLanguage = preferences.language
-            preferences.language = .english
-            let combined = ReminderBatch(main: .stand, included: [.stand, .look])
-            if show(batch: combined, forcedEdge: .right, demo: true, preferredScreen: screen, samplePointer: pointer),
-               let sample = nudge {
-                try? await Task.sleep(for: .seconds(sample.entranceDuration + 0.25))
-                let captured = sample.captureCard(to: output.appendingPathComponent("card-combined-english.png"))
-                lines.append("Combined English cue fits beside the fox: \(captured && sample.arrivesAtCenter && sample.cardFitsLocalizedContent)")
-                dismissNudge(animated: false)
-            }
-            preferences.language = originalLanguage
-            lines.append("Scheduled edge reminder skips overlapping blink: \(verifyEdgePriority(screen: screen, pointer: pointer))")
-            preferences.language = .english
-            if show(batch: ReminderBatch(main: .water), preview: true, preferredScreen: screen, samplePointer: pointer),
-               let scene = nudge {
-                var retainedFocus = frontmost()
-                let start = now
-                let frames = 63
-                var captured = 0
-                for index in 0..<frames {
-                    let delay = start + Double(index) / 30 - now
-                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                    retainedFocus = retainedFocus && frontmost() && NSApp.keyWindow == nil
-                    let name = String(format: "water-%03d.png", index)
-                    if scene.captureFox(to: output.appendingPathComponent(name)) { captured += 1 }
-                }
-                let card = scene.captureCard(to: output.appendingPathComponent("card-water.png"))
-                let verified = art?.hasWaterPoses == true && scene.waterSceneIsCentered
-                    && retainedFocus && captured == frames && card
-                lines.append("Water scene is centered and leaves focus on the editor: \(verified)")
-                lines.append("Water cue fits its complete English text: \(card && scene.cardFitsLocalizedContent)")
-                if let stage = scene.stageFrame {
-                    let frame = scene.cardFrame
-                    let values: [CGFloat] = [
-                        safe.width, safe.height, stage.minX - safe.minX, safe.maxY - stage.maxY, stage.width, stage.height,
-                        frame.minX - safe.minX, safe.maxY - frame.maxY, frame.width, frame.height
-                    ]
-                    let metadata = values.map { String(Int($0.rounded())) }.joined(separator: " ")
-                        + " " + String(format: "%.3f", scene.entranceDuration) + "\n"
-                    try? metadata.write(to: output.appendingPathComponent("layout-water.txt"), atomically: true, encoding: .utf8)
-                }
-                dismissNudge(animated: false)
-            } else {
-                lines.append("Water scene did not open")
-            }
-            preferences.language = originalLanguage
-            preferences.blinkMotion = .hop
-            if show(batch: ReminderBatch(main: .blink), preview: true, preferredScreen: screen), let sample = blink {
-                let centered = abs(sample.windowFrame.midX - safe.midX) <= 1 &&
-                    abs(sample.windowFrame.midY - safe.midY) <= 1
-                lines.append("Blink stage is centered and click-through: \(centered && sample.passesPointerThrough)")
-                var count = 0
-                var retainedFocus = frontmost()
-                let start = now
-                for index in 0..<100 {
-                    let delay = start + Double(index) / 30 - now
-                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                    retainedFocus = retainedFocus && frontmost() && NSApp.keyWindow == nil && rest == nil
-                    let name = String(format: "blink-%03d.png", index)
-                    if sample.capture(to: output.appendingPathComponent(name)) { count += 1 }
-                }
-                lines.append("Blink captured \(count) frames and kept editor frontmost: \(retainedFocus)")
-                try? await Task.sleep(for: .milliseconds(250))
-                lines.append("Blink closed on its own: \(blink == nil)")
-            } else {
-                lines.append("Blink did not open")
-            }
-
-            let staticBlink = BlinkPresentation(screen: screen, art: art, motion: false, style: .hop, preview: true)
-            staticBlink.show()
-            try? await Task.sleep(for: .milliseconds(180))
-            let staticCapture = staticBlink.capture(to: output.appendingPathComponent("blink-static.png"))
-            staticBlink.close()
-            lines.append("Reduced-motion blink rendered: \(staticCapture)")
-
-            for style in [BlinkMotion.rise, .sway] {
-                let sample = BlinkPresentation(screen: screen, art: art, motion: true, style: style, preview: true)
-                sample.show()
-                var captured = 0
-                var retainedFocus = frontmost()
-                let start = now
-                for index in 0..<100 {
-                    let delay = start + Double(index) / 30 - now
-                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                    retainedFocus = retainedFocus && frontmost() && NSApp.keyWindow == nil
-                    let name = String(format: "blink-%@-%03d.png", style.rawValue, index)
-                    if sample.capture(to: output.appendingPathComponent(name)) { captured += 1 }
-                }
-                sample.close()
-                lines.append("Blink style \(style.rawValue) rendered: \(captured == 100 && retainedFocus)")
-            }
-            preferences.blinkMotion = .rotate
-
-            preferences.restScene = .hills
-            beginRest(batch: ReminderBatch(main: .look), screen: screen, recordReminder: false)
-            try? await Task.sleep(for: .milliseconds(500))
-            if let rest {
-                lines.append("Rest panel became key: \(rest.hasKeyboard)")
-                lines.append("Rest rendered: \(rest.capture(to: output.appendingPathComponent("rest.png")))")
-                lines.append("Rest covers the screen above the menu bar: \(rest.coversScreenAboveMenuBar)")
-                let initial = rest.timing.secondsRemaining(at: now)
-                try? await Task.sleep(for: .milliseconds(1_150))
-                let subsequent = rest.timing.secondsRemaining(at: now)
-                let countdownCapture = rest.capture(to: output.appendingPathComponent("rest-countdown.png"))
-                lines.append("Rest countdown decreased with the running deadline: \(subsequent < initial && countdownCapture) [\(initial) -> \(subsequent)]")
-                rest.postEscapeForProbe()
-                try? await Task.sleep(for: .milliseconds(100))
-            } else {
-                lines.append("Rest panel missing")
-            }
-            lines.append("Rest closed on Escape: \(rest == nil && fadingRest == nil)")
-            lines.append("Synthetic editor frontmost after Escape: \(frontmost())")
-            if rest == nil && frontmost() {
-                try? Data().write(to: output.appendingPathComponent("escaped.flag"), options: .atomic)
-            }
-            try? await Task.sleep(for: .milliseconds(350))
-            beginRest(batch: ReminderBatch(main: .look), screen: screen, duration: 1, recordReminder: false)
-            try? await Task.sleep(for: .milliseconds(1_350))
-            lines.append("Rest closed on its own and returned to editor: \(rest == nil && fadingRest == nil && frontmost())")
-
-            for scene in [RestScene.shore, .grove] {
-                preferences.restScene = scene
-                beginRest(batch: ReminderBatch(main: .look), screen: screen, recordReminder: false)
-                try? await Task.sleep(for: .milliseconds(300))
-                let captured = rest?.capture(to: output.appendingPathComponent("rest-\(scene.rawValue).png")) == true
-                lines.append("Rest illustration \(scene.rawValue) rendered: \(captured && scene.illustration != nil)")
-                endRest(animated: false, countBreak: false)
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-            lines.append("Rest illustration hills loaded: \(RestScene.hills.illustration != nil)")
-            preferences.language = .english
-            beginRest(batch: combined, screen: screen, recordReminder: false)
-            try? await Task.sleep(for: .milliseconds(350))
-            let standCaptured = rest?.capture(to: output.appendingPathComponent("rest-stand-english.png")) == true
-            lines.append("English standing break rendered: \(standCaptured)")
-            endRest(animated: false, countBreak: false)
-            preferences.language = originalLanguage
-            let systemAppearance = NSApp.appearance
-            NSApp.appearance = NSAppearance(named: .darkAqua)
-            beginRest(batch: ReminderBatch(main: .look), screen: screen, recordReminder: false)
-            try? await Task.sleep(for: .milliseconds(300))
-            let darkSceneCaptured = rest?.capture(to: output.appendingPathComponent("rest-dark.png")) == true
-            endRest(animated: false, countBreak: false)
-            _ = show(batch: ReminderBatch(main: .look), forcedEdge: .right, demo: true,
-                     preferredScreen: screen, samplePointer: pointer)
-            try? await Task.sleep(for: .seconds((nudge?.entranceDuration ?? 0) + 0.22))
-            let darkCardCaptured = nudge?.captureCard(to: output.appendingPathComponent("card-dark.png")) == true
-            dismissNudge(animated: false)
-            NSApp.appearance = systemAppearance
-            lines.append("Dark illustration and callout rendered: \(darkSceneCaptured && darkCardCaptured)")
-            preferences.restScene = .rotate
-
-            openSettings()
-            try? await Task.sleep(for: .milliseconds(250))
-            let settingsCaptured = settings?.contentView.map {
-                ProbeCapture.view($0, to: output.appendingPathComponent("settings.png"))
-            } ?? false
-            lines.append("Settings rendered: \(settingsCaptured)")
-            let expectedTitle = Copy.chinese ? "歇哈嘛设置" : "Rest a Bit Settings"
-            lines.append("Settings title matches: \(settings?.title == expectedTitle) [\(expectedTitle)]")
-            if let window = settings, let host = window.contentView {
-                let fixtureURL = output.appendingPathComponent("Fixture.app")
-                let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 180, height: 80),
-                                     styleMask: [.titled], backing: .buffered, defer: false)
-                window.beginSheet(sheet, completionHandler: nil)
-                try? await Task.sleep(for: .milliseconds(100))
-                window.endSheet(sheet)
-                addExcludedAppAfterSheet(fixtureURL)
-                addExcludedAppAfterSheet(fixtureURL)
-                try? await Task.sleep(for: .milliseconds(350))
-                let expectedID = Bundle(url: fixtureURL)?.bundleIdentifier
-                let updated = expectedID != nil && preferences.excluded.count == 1 &&
-                    preferences.excluded.first?.id == expectedID && window.attachedSheet == nil
-                var captured = false
-                if let scroll = ProbeCapture.scrollView(in: host), let document = scroll.documentView {
-                    let origin = scroll.contentView.bounds.origin
-                    let bottom = document.isFlipped ? max(0, document.frame.height - scroll.contentView.bounds.height) : 0
-                    scroll.contentView.scroll(to: CGPoint(x: origin.x, y: bottom))
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                    try? await Task.sleep(for: .milliseconds(150))
-                    captured = ProbeCapture.view(host, to: output.appendingPathComponent("settings-excluded.png"))
-                    scroll.contentView.scroll(to: origin)
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                }
-                lines.append("Excluded app appears after sheet closes without reopening settings: \(updated && captured)")
-                let syntheticHelper = fixtureURL.appendingPathComponent("Contents/Frameworks/Fixture Helper.app", isDirectory: true)
-                let identity = ForegroundIdentity(bundleIdentifier: "example.invalid.helper", locations: [syntheticHelper])
-                let unrelated = ForegroundIdentity(bundleIdentifier: "example.invalid.helper", locations: [])
-                let iconAndMatching = preferences.excluded.first.map { exclusion in
-                    let olderExclusion = ExcludedApp(id: exclusion.id, name: exclusion.name)
-                    return exclusion.applicationIcon != nil && identity.matches(exclusion)
-                        && identity.matches(olderExclusion) && !unrelated.matches(exclusion)
-                } ?? false
-                lines.append("Excluded icon and nested helper matching verified: \(iconAndMatching)")
-            }
-            settings?.setContentSize(NSSize(width: 480, height: settings?.contentView?.frame.height ?? 660))
-            preferences.excluded.append(ExcludedApp(
-                id: "local.restabit.demo-long-name",
-                name: "Sample Application with an Unusually Long Name for Checking English Settings Layout at the Minimum Window Width"
-            ))
-            for language in [AppLanguage.english, .chinese] {
-                preferences.language = language
-                try? await Task.sleep(for: .milliseconds(150))
-                let title = language == .chinese ? "歇哈嘛设置" : "Rest a Bit Settings"
-                let quit = language == .chinese ? "退出歇哈嘛" : "Quit Rest a Bit"
-                let logo = language == .chinese ? "歇哈嘛" : "Rest a Bit"
-                let verified = settings?.title == title && menu.items.last?.title == quit
-                    && item?.button?.image?.accessibilityDescription == logo && item?.button?.toolTip != Copy.name
-                let captured = settings?.contentView.map {
-                    ProbeCapture.view($0, to: output.appendingPathComponent("settings-\(language.rawValue).png"))
-                } ?? false
-                lines.append("Live language \(language.rawValue) updated: \(verified && captured)")
-            }
-            preferences.language = .system
-            let originalAppearance = NSApp.appearance
-            NSApp.appearance = NSAppearance(named: .darkAqua)
-            preferences.showMenuBarProgress = true
-            try? await Task.sleep(for: .milliseconds(150))
-            let darkProgressSettings = settings?.contentView.map {
-                ProbeCapture.view($0, to: output.appendingPathComponent("settings-progress-dark.png"))
-            } ?? false
-            lines.append("Enabled menu-bar progress settings rendered in dark mode: \(darkProgressSettings)")
-            preferences.showMenuBarProgress = false
-            NSApp.appearance = originalAppearance
-            let settingsFrame = settings?.frame
-            settings?.close()
-            let released = settings == nil
-            openSettings()
-            lines.append("Closed settings rebuilds at the same position: \(released && settings?.frame == settingsFrame)")
-            settings?.close()
-            let report = lines.joined(separator: "\n") + "\n"
-            try? report.write(to: output.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
-            NSApp.terminate(nil)
-        }
-    }
-    #endif
 }

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Slice the original PNG drawings into registration-aligned sprite frames."""
 import json
+import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -11,6 +13,52 @@ CANVAS_WIDTH = 576
 CANVAS_HEIGHT = 448
 BODY_CENTER = 288
 GROUND = 413
+SHOULDER_POSES = (
+    "warmup", "elbowCircles", "sideBend", "neckFlexion",
+    "neckExtension", "cowFace", "elbowPulldown", "elbowOpenClose",
+)
+
+
+def prepare_shoulder_guide(source, destination):
+    if destination.exists() or destination.is_symlink():
+        raise SystemExit(f"Choose a new output directory: {destination}")
+    drawings = [source / f"{pose}.png" for pose in SHOULDER_POSES]
+    for drawing in drawings:
+        if not drawing.is_file():
+            raise SystemExit(f"Missing shoulder guide drawing: {drawing}")
+        with drawing.open("rb") as file:
+            header = file.read(24)
+        if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+            raise SystemExit(f"Expected a PNG drawing: {drawing}")
+        width, height = struct.unpack(">II", header[16:24])
+        if width == 0 or width != height:
+            raise SystemExit(f"Expected a square drawing: {drawing}")
+
+    with tempfile.TemporaryDirectory(prefix="restabit-shoulder-", dir=destination.parent) as temp:
+        staging = Path(temp) / "ShoulderGuide"
+        staging.mkdir()
+        for drawing in drawings:
+            subprocess.run(["cwebp", "-quiet", "-q", "90", "-m", "6", "-metadata", "icc",
+                            "-resize", "340", "340", drawing, "-o", staging / f"{drawing.stem}.webp"], check=True)
+        staging.rename(destination)
+
+
+def prepare_progress_fox():
+    progress = ASSETS / "ProgressFox"
+    progress.mkdir(exist_ok=True)
+    for pose in ("land", "gather", "run", "stand"):
+        subprocess.run(["cwebp", "-quiet", "-q", "64", "-m", "6", "-sharp_yuv",
+                        "-resize", "84", "0", ASSETS / f"{pose}.webp",
+                        "-o", progress / f"{pose}.webp"], check=True)
+
+
+def prepare_scenes():
+    scenes = ASSETS / "Scenes"
+    scenes.mkdir(exist_ok=True)
+    for name in ("grove", "hills", "shore"):
+        drawing = ROOT / "Support" / "Art" / "Scenes" / f"{name}.png"
+        subprocess.run(["cwebp", "-quiet", "-m", "6", "-q", "94", "-sharp_yuv", "-metadata", "icc",
+                        "-resize", "1152", "0", drawing, "-o", scenes / f"{name}.webp"], check=True)
 
 
 def render_webp(arguments, destination, pixels=None):
@@ -66,6 +114,21 @@ def slice_sheet(path, poses, ground=GROUND, columns=3, rows=2, lift=None, scale=
                      "-i", "-", "-vf", "scale=344:-1:flags=lanczos"], ASSETS / f"{name}.webp", canvas)
 
 
+if sys.argv[1:] == ["--progress-fox-only"]:
+    prepare_progress_fox()
+    raise SystemExit
+
+if sys.argv[1:] == ["--scenes-only"]:
+    prepare_scenes()
+    raise SystemExit
+
+if sys.argv[1:2] == ["--shoulder-guide-from"]:
+    if len(sys.argv) != 4:
+        raise SystemExit("Usage: prepare_art.py --shoulder-guide-from <square PNG directory> <new output directory>")
+    prepare_shoulder_guide(Path(sys.argv[2]), Path(sys.argv[3]))
+    raise SystemExit
+
+
 slice_sheet(ROOT / "Support" / "Art" / "primary.png", [
     ("peek", 0.162), ("run", 0.500), ("gather", 0.818),
     ("brake", 0.139), ("look", 0.493), (None, 0.824),
@@ -115,9 +178,5 @@ with tempfile.TemporaryDirectory(prefix="restabit-art-") as temp:
         subprocess.run(["img2webp", "-d", "40", "-lossless", "-q", "90", "-m", "6", "-min_size",
                         *sorted(sequence.glob("frame-*.png")), "-o", practice_assets / f"{variant}.webp"], check=True)
 
-scenes = ASSETS / "Scenes"
-scenes.mkdir(exist_ok=True)
-for name in ("grove", "hills", "shore"):
-    drawing = ROOT / "Support" / "Art" / "Scenes" / f"{name}.png"
-    subprocess.run(["cwebp", "-quiet", "-m", "6", "-q", "94", "-sharp_yuv", "-metadata", "icc",
-                    drawing, "-o", scenes / f"{name}.webp"], check=True)
+prepare_scenes()
+prepare_progress_fox()

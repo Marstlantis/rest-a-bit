@@ -43,6 +43,29 @@ func compressedPNG(_ data: Data, for tag: String) throws -> Data {
     return compressed
 }
 
+func pixels(in data: Data, size: Int) -> Data? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let frame = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          frame.width == size, frame.height == size,
+          let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let bytes = context.data else { return nil }
+    context.draw(frame, in: CGRect(x: 0, y: 0, width: size, height: size))
+    return Data(bytes: bytes, count: context.bytesPerRow * size)
+}
+
+func compactPayload(png: Data, image: CGImage, size: Int) -> Data {
+    // Large ICNS entries also accept JPEG 2000. Keep PNG if the native encoder changes any pixels.
+    guard size >= 512 else { return png }
+    let output = NSMutableData()
+    guard let encoder = CGImageDestinationCreateWithData(output, "public.jpeg-2000" as CFString, 1, nil) else { return png }
+    CGImageDestinationAddImage(encoder, image, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+    guard CGImageDestinationFinalize(encoder), output.length < png.count,
+          let original = pixels(in: png, size: size),
+          let candidate = pixels(in: output as Data, size: size), candidate == original else { return png }
+    return output as Data
+}
+
 var contents = Data()
 for (tag, length) in sizes {
     let context = CGContext(data: nil, width: length, height: length, bitsPerComponent: 8, bytesPerRow: 0,
@@ -50,11 +73,13 @@ for (tag, length) in sizes {
     context.interpolationQuality = .high
     context.draw(image, in: CGRect(x: 0, y: 0, width: length, height: length))
 
+    let frame = context.makeImage()!
     let encoded = NSMutableData()
     let png = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil)!
-    CGImageDestinationAddImage(png, context.makeImage()!, nil)
+    CGImageDestinationAddImage(png, frame, nil)
     precondition(CGImageDestinationFinalize(png))
-    let payload = try compressedPNG(encoded as Data, for: tag)
+    let reducedPNG = try compressedPNG(encoded as Data, for: tag)
+    let payload = compactPayload(png: reducedPNG, image: frame, size: length)
     contents.append(Data(tag.utf8))
     contents.append(bigEndianLength(payload.count + 8))
     contents.append(payload)

@@ -5,6 +5,10 @@ if [[ $# != 2 ]]; then
     exit 2
 fi
 CAPTURE="$(cd "$1" && pwd)"
+if [[ -r "$CAPTURE/capture-mode.txt" && "$(cat "$CAPTURE/capture-mode.txt")" != full ]]; then
+    echo "Render preview requires frames from verify_ui.sh --keep-frames." >&2
+    exit 2
+fi
 DESTINATION="$2"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/restabit-preview.XXXXXX")"
 EDGES=(left right bottom top topLeft topRight bottomLeft bottomRight)

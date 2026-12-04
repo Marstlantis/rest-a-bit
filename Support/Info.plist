@@ -8,12 +8,13 @@
     <key>CFBundleName</key><string>Rest a Bit</string>
     <key>CFBundleDisplayName</key><string>Rest a Bit</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.15</string>
-    <key>CFBundleVersion</key><string>25</string>
+    <key>CFBundleShortVersionString</key><string>0.4.16</string>
+    <key>CFBundleVersion</key><string>26</string>
     <key>CFBundleIconFile</key><string>RestABit</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMotionUsageDescription</key><string>Rest a Bit uses motion from compatible headphones to show an optional neck and shoulder movement cue. Motion stays on this Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

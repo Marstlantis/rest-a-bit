@@ -5,8 +5,18 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum ProbeCapture {
+    static func frameIndices(count: Int, keepAll: Bool) -> Set<Int> {
+        guard count > 0 else { return [] }
+        return keepAll ? Set(0..<count) : [0, count / 2, count - 1]
+    }
+
     static func scrollView(in root: NSView) -> NSScrollView? {
         (root as? NSScrollView) ?? root.subviews.lazy.compactMap { scrollView(in: $0) }.first
+    }
+
+    static func view(with identifier: NSUserInterfaceItemIdentifier, in root: NSView) -> NSView? {
+        if root.identifier == identifier { return root }
+        return root.subviews.lazy.compactMap { view(with: identifier, in: $0) }.first
     }
 
     static func stage(_ view: NSView, in canvas: CGRect? = nil, flipped: Bool = false, to file: URL) -> Bool {

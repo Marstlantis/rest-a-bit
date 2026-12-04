@@ -70,6 +70,15 @@ final class FoxArt {
         return frames
     }
 
+    func progressFrame(for pose: FoxPose, maxPixelSize: Int) -> CGImage? {
+        if let url = Bundle.module.url(forResource: pose.rawValue, withExtension: "webp",
+                                       subdirectory: "Assets/ProgressFox"),
+           let drawing = ArtworkBitmap.load(url, maxPixelSize: maxPixelSize) {
+            return drawing
+        }
+        return frame(for: pose, maxPixelSize: maxPixelSize)
+    }
+
     func frame(for pose: FoxPose, maxPixelSize: Int?) -> CGImage? {
         if let url = sources[pose] {
             if let image = ArtworkBitmap.load(url, maxPixelSize: maxPixelSize) {
@@ -240,9 +249,10 @@ struct FoxClip {
         ], pacedPath: true)
     }
 
-    static func blink(in width: CGFloat, motion: BlinkMotion) -> FoxClip {
+    static func blink(in width: CGFloat, motion: BlinkMotion, blinking: Bool = true,
+                      additionalHold: TimeInterval = 0) -> FoxClip {
         let center = Double(width / 2)
-        let duration = Reminder.blink.presentationSeconds
+        let duration = Reminder.blink.presentationSeconds + additionalHold
         let arrival: [Point]
         let blinkTimes: [Double]
         let angles: [(time: Double, angle: Double)]
@@ -272,14 +282,15 @@ struct FoxClip {
         let greeting: [Pose] = motion == .rise
             ? [Pose(0, .blinkCrouch), Pose(0.38, .blinkLand), Pose(0.64, .blinkOpen)]
             : [Pose(0, .blinkCrouch), Pose(0.16, .blinkAir), Pose(0.53, .blinkLand), Pose(0.75, .blinkOpen)]
-        let blinks = blinkTimes.flatMap { t in
+        let blinks = (blinking ? blinkTimes : []).flatMap { t in
             [Pose(t, .blinkHalf), Pose(t + 0.055, .blinkClosed),
              Pose(t + 0.18, .blinkHalf), Pose(t + 0.24, .blinkOpen)]
         }
         return FoxClip(duration: duration, mirrored: false, points: arrival + [
-            Point(2.50, center, 70), Point(2.72, center, 70), Point(2.85, center, 66),
-            Point(3.12, center, 39), Point(duration, center, 36)
-        ], poses: greeting + blinks + [Pose(2.84, .blinkCrouch)], angles: angles)
+            Point(2.50 + additionalHold, center, 70), Point(2.72 + additionalHold, center, 70),
+            Point(2.85 + additionalHold, center, 66), Point(3.12 + additionalHold, center, 39),
+            Point(duration, center, 36)
+        ], poses: greeting + blinks + [Pose(2.84 + additionalHold, .blinkCrouch)], angles: angles)
     }
 
 

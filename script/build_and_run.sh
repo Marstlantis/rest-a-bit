@@ -38,6 +38,7 @@ if [[ "$CONFIGURATION" == release ]]; then
     xcrun strip -S -x "$NEW_BUNDLE/Contents/MacOS/$EXECUTABLE"
 fi
 cp "$PLIST" "$NEW_BUNDLE/Contents/Info.plist"
+cp LICENSE "$NEW_BUNDLE/Contents/Resources/LICENSE"
 cp -R Support/zh-Hans.lproj Support/zh-Hant.lproj "$NEW_BUNDLE/Contents/Resources/"
 cp -R "$BUILD_DIR/${EXECUTABLE}_${EXECUTABLE}.bundle" "$NEW_BUNDLE/Contents/Resources/"
 cp "Support/$EXECUTABLE.icns" "$NEW_BUNDLE/Contents/Resources/"

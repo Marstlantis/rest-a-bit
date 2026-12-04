@@ -1,9 +1,35 @@
 # 歇哈嘛角色素材
 
+## 肩颈跟练图
+
+现有的 [八张静态 WebP](../Sources/RestABit/Assets/ShoulderGuide/) 是已裁好的发布素材，每张 340 × 340。狐狸姿势参考了提供的办公室肩颈拉伸图，动作名称、箭头和计时以应用内实际顺序为准。当前工作区保存的是成品切图，生成时的原始大图未随项目保存。
+
+| 动作 | PNG 文件名 |
+| --- | --- |
+| 脊柱热身 | `warmup.png` |
+| 手肘画圈 | `elbowCircles.png` |
+| 颈部侧弯 | `sideBend.png` |
+| 颈部前屈 | `neckFlexion.png` |
+| 颈部后仰 | `neckExtension.png` |
+| 简化牛面式 | `cowFace.png` |
+| 动态夹肘 | `elbowPulldown.png` |
+| 手肘开合 | `elbowOpenClose.png` |
+
+重绘时，将狐狸和引导箭头放在同一张方形透明 PNG 上，保持角色大小、基线和四周留白一致。把八个文件放在同一目录，用 `cwebp` 生成新的候选资源目录。
+
+```sh
+python3 script/prepare_art.py --shoulder-guide-from /path/to/pngs /path/to/new-shoulder-guide
+```
+
+命令验证八张输入并写入一个新目录。对照现有图逐张检查箭头方向和动作，再替换对应的 WebP，运行界面探针检查八张图均能渲染，以及侧弯和牛面式能按时换侧。
+
+## 狐狸入场
+
 用内置 ImageGen 为四边入场生成两张独立的透明原画，再用 `script/prepare_art.py` 裁切为对齐脚底和躯干的 12 张姿态图。运行时由 Core Animation 播放动作序列与位移，逐帧绘画、插值和退出时机可以独立调节。
 
 - [主要姿态](Art/primary.png) 包含探头、伸展跑姿、收腿跑姿、急停、抬头、趴下。
 - [补充姿态](Art/gestures.png) 包含站定、回头、伏下、迈步、伸懒腰、落地。
+- 休息进度条使用 `Assets/ProgressFox` 中单独压缩的 84 像素宽 WebP。运行 `python3 script/prepare_art.py --progress-fox-only` 可从现有姿态单独重建。
 
 ## 原画提示词
 
@@ -27,7 +53,7 @@
 
 ## 全屏休息插画
 
-用内置 ImageGen 分别绘制远山、湖畔和松林。原画保存在 [Art/Scenes](Art/Scenes/) 文件夹，应用内使用从原画导出的 1536 × 1024 高质量 WebP。画面上方保留浅色天空供标题和提示文字使用。
+用内置 ImageGen 分别绘制远山、湖畔和松林。原画保存在 [Art/Scenes](Art/Scenes/) 文件夹，应用内使用预先缩小的 1152 × 768 高质量 WebP，以减少全屏休息时的位图内存。运行 `python3 script/prepare_art.py --scenes-only` 可单独重建这三张插画。画面上方保留浅色天空供标题和提示文字使用。
 
 ### 远山
 

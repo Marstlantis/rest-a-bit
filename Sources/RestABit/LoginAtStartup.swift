@@ -41,11 +41,12 @@ final class LoginAtStartup: ObservableObject {
         do {
             if value { try register() } else { try unregister() }
         } catch {
+            refresh()
             message = Copy.text("无法更改登录时启动。", "Couldn’t update the login item.")
                 + " " + error.localizedDescription
+            return
         }
         refresh()
-        if needsApproval { message = nil }
     }
 
     func openLoginItems() {
@@ -76,7 +77,12 @@ final class LoginAtStartup: ObservableObject {
             throw CocoaError(.fileReadNoPermission)
         })
         failed.setRequested(false)
-        return failed.isRequested && failed.message != nil
+        guard failed.isRequested && failed.message != nil else { return false }
+        let approvalPending = LoginAtStartup(readStatus: { .requiresApproval }, register: {}, unregister: {
+            throw CocoaError(.fileWriteNoPermission)
+        })
+        approvalPending.setRequested(false)
+        return approvalPending.needsApproval && approvalPending.message != nil
     }
     #endif
 }

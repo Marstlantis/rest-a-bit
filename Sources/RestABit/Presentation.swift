@@ -134,22 +134,24 @@ final class NudgePresentation {
     private func placeCard() {
         let pointer = NSEvent.mouseLocation
         let compact = batch.main == .water
-        let body = fittedCardBody
+        cardView.rootView.bodyWidth = nil
         if let anchor, let preferredArrow,
            let placement = Landing.callout(near: anchor, in: screen.visibleFrame,
                                            pointer: pointer, preferred: preferredArrow, compact: compact,
-                                           fittedBody: body) {
+                                           fittedBody: fittedCardBody) {
             if cardView.rootView.edge != placement.arrow {
                 cardView.rootView.edge = placement.arrow
             }
             card.setFrame(placement.frame, display: false)
-        } else if let body {
-            // Retain the safe original placement for a cue shown without an animated anchor.
+        } else {
             cardView.rootView.edge = nil
-            let width = min(initialCardFrame.width, body.width)
-            let height = min(initialCardFrame.height, body.height)
-            card.setFrame(CGRect(x: initialCardFrame.midX - width / 2, y: initialCardFrame.midY - height / 2,
-                                 width: width, height: height), display: false)
+            let safe = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+            guard let naturalSize = fittedCardBody, !safe.isEmpty else { return }
+            if naturalSize.width > safe.width { cardView.rootView.bodyWidth = floor(safe.width) }
+            guard let size = fittedCardBody else { return }
+            let x = max(safe.minX, min(initialCardFrame.midX - size.width / 2, safe.maxX - size.width))
+            let y = max(safe.minY, min(initialCardFrame.midY - size.height / 2, safe.maxY - size.height))
+            card.setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: false)
         }
     }
 
@@ -187,7 +189,7 @@ final class NudgePresentation {
             }
         }
         NSAccessibility.post(element: card.contentView ?? card, notification: .announcementRequested,
-                             userInfo: [.announcement: batch.main.nudge,
+                             userInfo: [.announcement: cardView.rootView.title,
                                         .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
@@ -292,21 +294,30 @@ final class NudgePresentation {
 
 @MainActor
 final class RestPresentation: NSObject, NSWindowDelegate {
+    enum Dismissal {
+        case requested
+        case focusLost
+    }
+
     private let window: RestPanel
     private let motion: Bool
     private let screenFrame: CGRect
     let timing: RestTiming
-    private var ended: (() -> Void)?
+    private var ended: ((Dismissal) -> Void)?
     let frontmostPID: pid_t?
 
     init(batch: ReminderBatch, screen: NSScreen, art: FoxArt?, duration: Double,
-         scene: RestScene, motion: Bool, ended: @escaping () -> Void) {
+         scene: RestScene, motion: Bool, ended: @escaping (Dismissal) -> Void) {
         self.ended = ended
         self.motion = motion
         screenFrame = screen.frame
         let illustration = scene.illustration
-        let frames = art?.frames(for: motion ? [.step, .run, .gather] : [.stand],
-                                 maxPixelSize: Int(ceil(42 * screen.backingScaleFactor))) ?? [:]
+        let maxPixelSize = Int(ceil(42 * screen.backingScaleFactor))
+        let runningPoses = FoxProgressTrack.runningPoses
+        let runningFrames = motion ? runningPoses.compactMap { art?.progressFrame(for: $0, maxPixelSize: maxPixelSize) } : []
+        let frames = runningFrames.count == runningPoses.count
+            ? runningFrames
+            : [art?.progressFrame(for: .stand, maxPixelSize: maxPixelSize)].compactMap { $0 }
         timing = RestTiming(startedAt: ProcessInfo.processInfo.systemUptime, duration: duration)
         frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         window = RestPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -318,10 +329,10 @@ final class RestPresentation: NSObject, NSWindowDelegate {
         window.isOpaque = true
         window.backgroundColor = .windowBackgroundColor
         window.delegate = self
-        window.escape = { [weak self] in self?.ended?() }
+        window.escape = { [weak self] in self?.ended?(.requested) }
         window.contentView = NSHostingView(rootView: RestScreen(batch: batch, timing: timing,
                                                                fox: frames, illustration: illustration, motion: motion,
-                                                               close: { [weak self] in self?.ended?() }))
+                                                               close: { [weak self] in self?.ended?(.requested) }))
     }
 
     var hasKeyboard: Bool { window.isKeyWindow }
@@ -388,9 +399,21 @@ final class RestPresentation: NSObject, NSWindowDelegate {
     func capture(to file: URL) -> Bool {
         window.contentView.map { ProbeCapture.view($0, to: file) } ?? false
     }
+
+    func captureProgressFox(to file: URL) -> Bool {
+        guard let sprite = progressFoxSprite else { return false }
+        return ProbeCapture.stage(sprite, flipped: sprite.isFlipped, to: file)
+    }
+
+    var progressFoxStrideDuration: TimeInterval? { progressFoxSprite?.activeStrideDuration }
+
+    private var progressFoxSprite: ProgressFoxSpriteView? {
+        guard let host = window.contentView else { return nil }
+        return ProbeCapture.view(with: ProgressFoxSpriteView.viewIdentifier, in: host) as? ProgressFoxSpriteView
+    }
     #endif
 
     func windowDidResignKey(_ notification: Notification) {
-        ended?()
+        ended?(.focusLost)
     }
 }

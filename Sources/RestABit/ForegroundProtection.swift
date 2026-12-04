@@ -4,6 +4,37 @@ import RestABitCore
 
 extension ExcludedApp {
     @MainActor
+    static func runningCandidates(in applications: [NSRunningApplication], excluding exclusions: [ExcludedApp]) -> [ExcludedApp] {
+        var seen = Set(exclusions.map { $0.id.lowercased() })
+        if let id = Bundle.main.bundleIdentifier { seen.insert(id.lowercased()) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let candidates = applications.compactMap { app -> ExcludedApp? in
+            guard app.activationPolicy != .prohibited, !app.isTerminated, app.processIdentifier != ownPID,
+                  let url = app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL,
+                  isSelectableRunningBundle(url),
+                  let id = app.bundleIdentifier, !id.isEmpty, seen.insert(id.lowercased()).inserted
+            else { return nil }
+            let name = app.localizedName ?? url.deletingPathExtension().lastPathComponent
+            return ExcludedApp(id: id, name: name, bundlePath: url.path)
+        }
+        return candidates.sorted { first, second in
+            let order = first.name.localizedStandardCompare(second.name)
+            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+        }
+    }
+
+    static func isSelectableRunningBundle(_ url: URL) -> Bool {
+        guard url.pathExtension.lowercased() == "app" else { return false }
+        let library = "/System/Library/"
+        guard url.path.hasPrefix(library) else { return true }
+
+        // CoreServices also houses Finder and a folder of user-facing utilities.
+        let coreServices = library + "CoreServices/"
+        return url.path == coreServices + "Finder.app"
+            || url.deletingLastPathComponent().path == coreServices + "Applications"
+    }
+
+    @MainActor
     var applicationIcon: NSImage? {
         let remembered = bundlePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
             .flatMap { url in

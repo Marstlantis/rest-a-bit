@@ -265,8 +265,8 @@ private struct PracticeCard: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.ink)
                 .accessibilityAddTraits(.isHeader)
-            Text(Copy.text("坐稳，像忍住排气一样轻提盆底。",
-                           "Sit comfortably. Gently squeeze and lift your pelvic floor."))
+            Text(Copy.text("坐稳，轻轻收缩并上提盆底肌。",
+                           "Sit comfortably. Gently squeeze and lift your pelvic floor muscles."))
                 .font(.system(size: 12))
                 .foregroundStyle(palette.quiet)
                 .fixedSize(horizontal: false, vertical: true)
@@ -297,8 +297,8 @@ private struct PracticeCard: View {
     private func practice(_ cue: PelvicPracticeTiming.Cue, palette: Palette) -> some View {
         let title: String = switch cue.phase {
         case .prepare: Copy.text("坐舒服，准备哈", "Sit comfortably")
-        case .squeeze: Copy.text("轻收盆底", "Squeeze and lift")
-        case .release: Copy.text("完全放松", "Relax fully")
+        case .squeeze: Copy.text("轻轻收缩盆底肌", "Squeeze and lift")
+        case .release: Copy.text("完全放松盆底肌", "Relax fully")
         case .finished: Copy.text("练完啦，歇哈嘛", "All done")
         }
         return VStack(alignment: .leading, spacing: 9) {

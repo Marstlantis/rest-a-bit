@@ -1,2 +1,3 @@
 "CFBundleName" = "歇哈嘛";
 "CFBundleDisplayName" = "歇哈嘛";
+"NSMotionUsageDescription" = "歇哈嘛使用兼容耳机的运动信号，提供可选的肩颈活动提醒。运动数据仅在这台 Mac 上处理。";
