@@ -14,7 +14,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSMotionUsageDescription</key><string>Rest a Bit uses motion from compatible headphones to show an optional neck and shoulder movement cue. Motion stays on this Mac.</string>
+    <key>NSMotionUsageDescription</key><string>Rest a Bit uses motion from compatible headphones for optional movement cues and to reset the stand reminder after a walk. Motion stays on this Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

@@ -5,17 +5,15 @@ import RestABitCore
 
 @MainActor
 final class BlinkPresentation {
-    enum Cue {
-        case blink, movement
-
-        var duration: TimeInterval { self == .blink ? Reminder.blink.presentationSeconds : 6 }
+    enum Cue: Equatable {
+        case blink(BlinkMotion), movement
 
         var title: String {
-            self == .blink ? Reminder.blink.name : Copy.text("肩颈活动", "Neck and shoulder movement")
+            self == .movement ? Copy.text("肩颈活动", "Neck and shoulder movement") : Reminder.blink.name
         }
 
         var message: String {
-            self == .blink ? Reminder.blink.nudge : Copy.text("动哈肩颈嘛", "Move your neck and shoulders")
+            self == .movement ? Copy.text("动哈肩颈嘛", "Move your neck and shoulders") : Reminder.blink.nudge
         }
     }
 
@@ -27,7 +25,7 @@ final class BlinkPresentation {
     let preview: Bool
     private let cue: Cue
 
-    init(screen: NSScreen, art: FoxArt?, motion: Bool, style: BlinkMotion, preview: Bool, cue: Cue = .blink) {
+    init(screen: NSScreen, art: FoxArt?, motion: Bool, cue: Cue, preview: Bool) {
         self.preview = preview
         self.cue = cue
         let safe = screen.visibleFrame
@@ -48,9 +46,12 @@ final class BlinkPresentation {
                                    art: art, backingScale: screen.backingScaleFactor)
             scene.addSubview(player)
             self.player = player
-            clip = motion && art.hasBlinkSequence
-                ? FoxClip.blink(in: size.width, motion: style, blinking: cue == .blink,
-                                additionalHold: cue.duration - Reminder.blink.presentationSeconds) : nil
+            switch cue {
+            case .movement:
+                clip = motion ? FoxClip.stretch(in: size.width) : nil
+            case .blink(let style):
+                clip = motion && art.hasBlinkSequence ? FoxClip.blink(in: size.width, motion: style) : nil
+            }
         } else {
             player = nil
             clip = nil
@@ -80,7 +81,7 @@ final class BlinkPresentation {
                 scene.layer?.add(fade, forKey: "blink.appearance")
             }
         } else {
-            player?.place(.blinkOpen, at: CGPoint(x: scene.bounds.midX, y: 70))
+            player?.place(cue == .movement ? .stretch : .blinkOpen, at: CGPoint(x: scene.bounds.midX, y: 70))
             panel.orderFrontRegardless()
         }
         NSAccessibility.post(element: scene, notification: .announcementRequested,
@@ -115,28 +116,12 @@ final class BlinkPresentation {
 }
 
 private struct BlinkBadge: View {
-    @Environment(\.colorScheme) private var colorScheme
     let cue: BlinkPresentation.Cue
 
     var body: some View {
-        let palette = Palette(dark: colorScheme == .dark)
-        Label {
-            Text(cue.message)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.ink)
-        } icon: {
-            ReminderGlyph(reminder: cue == .blink ? .blink : .shoulders, size: 13)
-                .foregroundStyle(palette.accent)
-        }
-        .padding(.horizontal, 15)
-        .frame(height: 34)
-        .background {
-            let bubble = RoundedRectangle(cornerRadius: 17, style: .circular)
-            bubble.fill(palette.paper)
-                .overlay { bubble.strokeBorder(palette.hairline, lineWidth: 1) }
-                .shadow(color: .black.opacity(0.10), radius: 3, x: 0, y: 2)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ReminderCapsule(reminder: cue == .movement ? .shoulders : .blink, message: cue.message)
+            .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 2)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

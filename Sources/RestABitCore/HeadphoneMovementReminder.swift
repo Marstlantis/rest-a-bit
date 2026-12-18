@@ -1,12 +1,13 @@
 import Foundation
 import simd
 
-/// Interprets a verified headphone stream. This state never participates in the timed reminder schedule.
+/// Only confirmed turns from a live, verified stream can supplement keyboard and mouse activity.
 public struct HeadphoneMovementReminder {
     public static let defaultMinutes = 15
     public static let minutesRange = 1...120
     public static let cooldownSeconds: TimeInterval = 30 * 60
     public static let testSeconds: TimeInterval = 60
+    public static let presentationSeconds: TimeInterval = 6
     fileprivate static let maximumGap: TimeInterval = 1.6
     private static let turnThreshold = cos(15 * Double.pi / 360)
     private static let settleThreshold = cos(11 * Double.pi / 360)
@@ -18,6 +19,7 @@ public struct HeadphoneMovementReminder {
     private var stillSince: TimeInterval?
     private var turnSince: TimeInterval?
     private var lastBriefTurn: TimeInterval?
+    private var lastMovement: TimeInterval?
     private var lastReminder: TimeInterval?
     private var remindedInThisPeriod = false
 
@@ -35,6 +37,7 @@ public struct HeadphoneMovementReminder {
         stillSince = nil
         turnSince = nil
         lastBriefTurn = nil
+        lastMovement = nil
     }
 
     public mutating func receive(_ quaternion: SIMD4<Double>, sensor: Int, at time: TimeInterval) {
@@ -80,6 +83,7 @@ public struct HeadphoneMovementReminder {
     private mutating func recordMovement(_ pose: SIMD4<Double>, at time: TimeInterval) {
         turnSince = nil
         lastBriefTurn = nil
+        lastMovement = time
         baseline = pose
         stillSince = time
         remindedInThisPeriod = false
@@ -87,6 +91,10 @@ public struct HeadphoneMovementReminder {
 
     public func isFresh(at time: TimeInterval) -> Bool {
         lastSample.map { time >= $0 && time - $0 <= Self.maximumGap } ?? false
+    }
+
+    public func confirmedMovement(at time: TimeInterval) -> TimeInterval? {
+        isFresh(at: time) ? lastMovement : nil
     }
 
     public func shouldRemind(at time: TimeInterval, minutes: Int = HeadphoneMovementReminder.defaultMinutes,
@@ -100,7 +108,8 @@ public struct HeadphoneMovementReminder {
         return time - lastReminder >= max(delay, Self.cooldownSeconds)
     }
 
-    public mutating func markReminded(at time: TimeInterval) {
+    public mutating func markReminded(at time: TimeInterval, isTest: Bool = false) {
+        guard !isTest else { return }
         lastReminder = time
         remindedInThisPeriod = true
     }
@@ -162,8 +171,14 @@ public struct HeadphoneWearGate {
         liveSample = nil
     }
 
-    public mutating func expire(at time: TimeInterval) {
+    /// Poll before recording a replacement sample. A gap ends the current
+    /// tracking session but does not revoke verification of the device.
+    @discardableResult
+    public mutating func expire(at time: TimeInterval) -> Bool {
         if phase != .idle, time >= expiresAt { clearVerificationAttempt() }
+        guard let liveSample, !hasFreshSignal(route: liveSample.route, at: time) else { return false }
+        clearSignal()
+        return true
     }
 
     public mutating func suspend() {

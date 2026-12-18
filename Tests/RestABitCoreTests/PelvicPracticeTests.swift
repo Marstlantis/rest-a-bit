@@ -17,39 +17,44 @@ final class PelvicPracticeTests: XCTestCase {
             XCTAssertEqual(release.round, round)
         }
         XCTAssertEqual(PelvicPracticeTiming.cue(elapsed: 47.9).phase, .release)
-        XCTAssertEqual(PelvicPracticeTiming.cue(elapsed: 48).phase, .finished)
-        XCTAssertEqual(PelvicPracticeTiming.cue(elapsed: 100).progress, 1)
+        let finished = PelvicPracticeTiming.cue(elapsed: 48)
+        XCTAssertEqual(finished.phase, .finished)
+        XCTAssertEqual(finished.round, 5)
+        XCTAssertEqual(finished.secondsLeft, 0)
+        XCTAssertEqual(PelvicPracticeTiming.cue(elapsed: 100), finished)
     }
 
-    func testFoxTransitionsStayInsideEachPromptAndReturnToRest() {
-        let keys = PelvicPracticeTiming.foxExerciseKeyframes()
-        XCTAssertEqual(keys.first?.time, 0)
-        XCTAssertEqual(keys.first?.frame, 0)
-        XCTAssertTrue(zip(keys, keys.dropFirst()).allSatisfy { pair in pair.0.time < pair.1.time })
-
-        for round in 1...PelvicPracticeTiming.rounds {
-            let drawn = keys.dropFirst().filter {
-                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).round == round
+    func testCountdownRingResetsOnEveryPhaseAndAgreesWithSeconds() {
+        let timing = PelvicPracticeTiming.self
+        XCTAssertEqual(timing.cue(elapsed: -1).phaseRemaining, 1)
+        XCTAssertEqual(timing.cue(elapsed: 1.5).phaseRemaining, 0.5)
+        for round in 0..<5 {
+            let start = 3 + Double(round * 9)
+            for (offset, seconds) in [(0.0, 3.0), (3.0, 6.0)] {
+                XCTAssertEqual(timing.cue(elapsed: start + offset).phaseRemaining, 1)
+                let half = timing.cue(elapsed: start + offset + seconds / 2)
+                XCTAssertEqual(half.phaseRemaining, 0.5)
+                XCTAssertEqual(half.secondsLeft, Int(ceil(seconds / 2)))
+                let end = timing.cue(elapsed: start + offset + seconds - 0.01)
+                XCTAssertLessThan(end.phaseRemaining, 0.01)
+                XCTAssertEqual(end.secondsLeft, 1)
             }
-            let squeeze = drawn.filter {
-                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).phase == .squeeze
-            }
-            let release = drawn.filter {
-                PelvicPracticeTiming.cue(elapsed: $0.time + PelvicPracticeTiming.prepareSeconds).phase == .release
-            }
-            XCTAssertEqual(squeeze.map(\.frame), Array(1...17))
-            XCTAssertEqual(release.map(\.frame), Array(18..<PelvicPracticeTiming.foxFrameCount) + [0])
         }
+        XCTAssertEqual(timing.cue(elapsed: 48).phaseRemaining, 0)
     }
 
-    func testFoxInvitationPlaysOnceAndSettlesBeforePracticeCanBegin() {
-        let keys = PelvicPracticeTiming.foxInvitationKeyframes()
-        XCTAssertEqual(keys.first?.frame, 0)
-        XCTAssertEqual(keys.last?.frame, 0)
-        XCTAssertEqual(Set(keys.map(\.frame)), Set(0..<PelvicPracticeTiming.foxFrameCount))
-        XCTAssertLessThan(keys.last?.time ?? .infinity, PelvicPracticeTiming.foxInvitationDuration)
-        XCTAssertLessThan(PelvicPracticeTiming.foxInvitationDelay + PelvicPracticeTiming.foxInvitationDuration,
-                          PelvicPracticeTiming.prepareSeconds)
+    func testSnoozeDelaysScheduledInvitationOnlyAndRetainsFiveMinutes() {
+        var schedule = ReminderSchedule(rules: practiceOnly(minutes: 1))
+        schedule.advance(to: 0, idle: 0, excluded: false, resting: false)
+        schedule.advance(to: 60, idle: 0, excluded: false, resting: false)
+        let batch = ReminderBatch(main: .pelvicFloor)
+        schedule.resolve(batch, as: .snoozed, now: 60, origin: .manual)
+        XCTAssertEqual(schedule.due(now: 60), batch)
+        schedule.resolve(batch, as: .snoozed, now: 60)
+        schedule.advance(to: 359, idle: 0, excluded: false, resting: false)
+        XCTAssertNil(schedule.due(now: 359))
+        schedule.advance(to: 360, idle: 0, excluded: false, resting: false)
+        XCTAssertEqual(schedule.due(now: 360), batch)
     }
 
     func testPracticeDefaultsOffAndRunsBeyondTwoIntervalsWhenEnabled() {

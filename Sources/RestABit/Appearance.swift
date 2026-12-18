@@ -63,7 +63,7 @@ extension Reminder {
         case .stand: Copy.text("站起来休息哈嘛", "Stand up and rest a bit")
         case .blink: Copy.text("眨两哈嘛", "Blink a few times")
         case .pelvicFloor: Copy.text("跟狐狸练哈嘛", "Kegels with the fox")
-        case .shoulders: Copy.text("抬哈手，松哈肩，放松放松嘛。", "Give your neck and shoulders a moment.")
+        case .shoulders: Copy.text("抬哈手，松哈肩", "Relax your shoulders")
         }
     }
 
@@ -74,17 +74,6 @@ extension Reminder {
         case .water, .blink, .pelvicFloor, .shoulders: nudge
         }
     }
-}
-
-struct Palette {
-    let dark: Bool
-
-    var paper: Color { dark ? Color(red: 0.15, green: 0.13, blue: 0.12) : Color(red: 0.99, green: 0.96, blue: 0.90) }
-    var shade: Color { dark ? Color(red: 0.22, green: 0.17, blue: 0.16) : Color(red: 0.94, green: 0.86, blue: 0.77) }
-    var ink: Color { dark ? Color(red: 0.98, green: 0.93, blue: 0.87) : Color(red: 0.17, green: 0.14, blue: 0.13) }
-    var quiet: Color { dark ? Color(red: 0.83, green: 0.74, blue: 0.68) : Color(red: 0.40, green: 0.32, blue: 0.28) }
-    var accent: Color { dark ? Color(red: 1, green: 0.63, blue: 0.46) : Color(red: 0.60, green: 0.23, blue: 0.13) }
-    var hairline: Color { accent.opacity(0.24) }
 }
 
 struct ReminderGlyph: View {
@@ -127,8 +116,9 @@ struct NudgeCard: View {
     let batch: ReminderBatch
     var edge: ScreenEdge?
     var bodyWidth: CGFloat?
-    let preview: Bool
-    let dismissOnly: Bool
+    var showsBlink = false
+    var chinese = Copy.chinese
+    let canStartBreak: Bool
     let confirm: () -> Void
     let deferBreak: () -> Void
 
@@ -141,65 +131,67 @@ struct NudgeCard: View {
     }
 
     private var palette: Palette { Palette(dark: colorScheme == .dark) }
-    private var canStartBreak: Bool { !preview && !dismissOnly && batch.main.usesEdgeEntrance }
     var title: String {
+        if showsBlink {
+            if batch.main == .look {
+                return chinese ? "看哈远处，眨两哈眼" : "Look into the distance and blink twice."
+            }
+            return batch.included.contains(.look)
+                ? (chinese ? "站起来，望望远处，眨两哈眼" : "Stand up, look away and blink twice.")
+                : (chinese ? "站起来休息哈，眨两哈眼" : "Stand up and blink twice.")
+        }
         if batch.main == .stand, batch.included.contains(.look) {
-            return Copy.text("站起来休息哈，也看哈远处", "Stand up and rest a bit. Look away.")
+            return chinese ? "站起来休息哈，也看哈远处" : "Stand up and rest a bit. Look away."
         }
         return batch.main.nudge
     }
 
     private var primaryAction: some View {
-        Button(canStartBreak ? Copy.text("现在休息", "Take a break") : Copy.text("知道了", "Got it"),
-               action: confirm)
-            .buttonStyle(CardActionStyle(palette: palette, emphasis: canStartBreak))
+        let label = canStartBreak ? (chinese ? "现在休息" : "Take a break") : (chinese ? "知道了" : "Got it")
+        return Button(label, action: confirm)
+            .buttonStyle(CardActionStyle(palette: palette, primary: canStartBreak))
     }
 
     private var headline: some View {
-        Text(title)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(palette.ink)
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 5) {
+            ReminderGlyph(reminder: batch.main, size: 14)
+                .foregroundStyle(palette.accent)
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(2)
+                .accessibilityAddTraits(.isHeader)
+        }
     }
 
     var body: some View {
-        let bubble = SpeechBubble(edge: edge)
-        Group {
-            if batch.main == .water {
-                HStack(spacing: 7) {
-                    ReminderGlyph(reminder: .water, size: 13)
-                        .foregroundStyle(palette.accent)
-                    headline
-                    primaryAction.padding(.leading, 4)
-                }
+        if batch.main == .water {
+            // Retain the callout gap next to the fox without drawing a pointer.
+            ReminderCapsule(reminder: .water, message: title, confirm: confirm)
                 .fixedSize(horizontal: bodyWidth == nil, vertical: true)
-            } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 5) {
-                        if edge == nil {
-                            ReminderGlyph(reminder: batch.main, size: 13).foregroundStyle(palette.accent)
-                        }
-                        headline.lineLimit(2)
-                    }
-                    HStack(spacing: 8) {
-                        primaryAction
-                        if canStartBreak {
-                            Button(Copy.text("5 分钟后", "In 5 min"), action: deferBreak)
-                                .buttonStyle(CardActionStyle(palette: palette, emphasis: false))
-                        }
+                .frame(width: bodyWidth)
+                .padding(edge == .left ? .leading : .trailing, arrowInsets.width)
+                .padding(edge == .top ? .top : .bottom, arrowInsets.height)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                headline
+                HStack(spacing: 8) {
+                    primaryAction
+                    if canStartBreak {
+                        Button(chinese ? "5 分钟后" : "In 5 min", action: deferBreak)
+                            .buttonStyle(CardActionStyle(palette: palette))
                     }
                 }
-                .fixedSize(horizontal: bodyWidth == nil, vertical: true)
             }
-        }
-        .padding(.horizontal, batch.main == .water ? 12 : 13)
-        .padding(.vertical, batch.main == .water ? 8 : 10)
-        .frame(width: bodyWidth, alignment: .leading)
-        .padding(edge == .left ? .leading : .trailing, arrowInsets.width)
-        .padding(edge == .top ? .top : .bottom, arrowInsets.height)
-        .background {
-            bubble.fill(palette.paper)
-                .overlay { bubble.stroke(palette.hairline, lineWidth: 1) }
+            .fixedSize(horizontal: bodyWidth == nil, vertical: true)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(width: bodyWidth, alignment: .leading)
+            .padding(edge == .left ? .leading : .trailing, arrowInsets.width)
+            .padding(edge == .top ? .top : .bottom, arrowInsets.height)
+            .background {
+                ReminderSurface(outline: SpeechBubble(edge: edge), palette: palette)
+            }
         }
     }
 }
@@ -210,7 +202,7 @@ private struct SpeechBubble: Shape {
     func path(in rect: CGRect) -> Path {
         let margin: CGFloat = 1.5
         let tail = Landing.Callout.arrowDepth
-        let r: CGFloat = 14
+        let r: CGFloat = 17
         let left = rect.minX + margin + (edge == .left ? tail : 0)
         let right = rect.maxX - margin - (edge == .right ? tail : 0)
         let top = rect.minY + margin + (edge == .top ? tail : 0)
@@ -245,23 +237,6 @@ private struct SpeechBubble: Shape {
     }
 }
 
-struct CardActionStyle: ButtonStyle {
-    let palette: Palette
-    let emphasis: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .padding(.horizontal, 10)
-            .frame(minHeight: 27)
-            .background(emphasis ? palette.accent.opacity(palette.dark ? 0.21 : 0.12) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-            .foregroundStyle(emphasis ? palette.accent : palette.quiet)
-            .opacity(configuration.isPressed ? 0.72 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-    }
-}
-
 struct RestScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     let batch: ReminderBatch
@@ -276,7 +251,8 @@ struct RestScreen: View {
             let palette = Palette(dark: colorScheme == .dark)
             let compact = geometry.size.height < 540
             ZStack {
-                LinearGradient(colors: [palette.paper, palette.shade],
+                palette.paper
+                LinearGradient(colors: [palette.accent.opacity(0.04), .cyan.opacity(0.10)],
                                startPoint: .top, endPoint: .bottomTrailing)
 
                 if let illustration {
@@ -289,7 +265,7 @@ struct RestScreen: View {
 
                 VStack(spacing: compact ? 13 : 21) {
                     Text(batch.main.restTitle)
-                        .font(.system(size: compact ? 42 : 56, weight: .medium, design: .serif))
+                        .font(.system(size: compact ? 42 : 56, weight: .semibold))
                         .foregroundStyle(palette.ink)
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
@@ -316,8 +292,7 @@ struct RestScreen: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.ink)
                             .padding(.vertical, 8).padding(.horizontal, 13)
-                            .background(palette.paper.opacity(0.75), in: Capsule())
-                            .overlay { Capsule().strokeBorder(palette.hairline, lineWidth: 1) }
+                            .background { ReminderSurface(outline: Capsule(), palette: palette) }
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.cancelAction)
@@ -339,7 +314,7 @@ struct RestScreen: View {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
                             let seconds = timing.secondsRemaining(at: ProcessInfo.processInfo.systemUptime)
                             Text(timeLeft(seconds))
-                                .font(.system(size: 11))
+                                .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.quiet)
                         }

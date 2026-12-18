@@ -21,8 +21,8 @@ struct FoxProgressTrack: View {
             let width = track.size.width
             let x = 16 + max(0, width - 32) * progress
             ZStack(alignment: .bottomLeading) {
-                Capsule().fill(palette.hairline).frame(height: 2)
-                Capsule().fill(palette.accent.opacity(0.72)).frame(width: width * progress, height: 2)
+                Capsule().fill(palette.track).frame(height: 3)
+                Capsule().fill(palette.accent).frame(width: width * progress, height: 3)
                 if !fox.isEmpty {
                     ProgressFoxSprite(frames: fox, strideDuration: Self.strideDuration(for: breakDuration))
                         .frame(width: 42, height: 32)
@@ -77,11 +77,8 @@ final class ProgressFoxSpriteView: NSView {
         guard frames.count > 1, artwork.animation(forKey: Self.animationKey) == nil else { return }
 
         // The stride has its own clock so progress updates cannot skip or repeat poses.
-        let run = CAKeyframeAnimation(keyPath: "contents")
-        run.values = frames
-        run.keyTimes = (0...frames.count).map { NSNumber(value: Double($0) / Double(frames.count)) }
-        run.calculationMode = .discrete
-        run.duration = strideDuration
+        let times = frames.indices.map { NSNumber(value: Double($0) / Double(frames.count)) }
+        let run = CAKeyframeAnimation.foxFrames(frames, startTimes: times, duration: strideDuration)
         run.repeatCount = .infinity
         artwork.add(run, forKey: Self.animationKey)
     }

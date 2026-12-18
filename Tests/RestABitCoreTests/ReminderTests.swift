@@ -2,6 +2,23 @@ import XCTest
 import RestABitCore
 
 final class ReminderTests: XCTestCase {
+    func testSavedIntervalMatchesCountdownAndRoundTripsInOriginalFormat() throws {
+        for (stored, expected) in [(-10, 1), (0, 1), (1, 1), (47, 47), (240, 240), (999, 240)] {
+            let data = Data("{\"enabled\":true,\"minutes\":\(stored)}".utf8)
+            var rule = try JSONDecoder().decode(ReminderRule.self, from: data)
+            XCTAssertEqual(rule.minutes, expected)
+            let schedule = ReminderSchedule(rules: [.look: rule])
+            XCTAssertEqual(schedule.timeLeft(for: .look, now: 0), Double(rule.minutes * 60))
+            rule.minutes = stored
+            XCTAssertEqual(rule.minutes, expected)
+            XCTAssertEqual(rule, ReminderRule(minutes: stored))
+            let encoded = try JSONEncoder().encode(rule)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(fields["minutes"] as? Int, expected)
+            XCTAssertEqual(fields["enabled"] as? Bool, true)
+        }
+    }
+
     func testDueShoulderGuideTakesPrecedenceOverAirPodsWithoutCheckingTheSensor() {
         var schedule = ReminderSchedule(rules: [.shoulders: ReminderRule(minutes: 1)])
         advance(&schedule, 0)
@@ -17,12 +34,16 @@ final class ReminderTests: XCTestCase {
                        .scheduled(ReminderBatch(main: .shoulders)))
     }
 
-    func testAirPodsCueLeavesEightSecondsForScheduledReminders() {
+    func testAirPodsCueLeavesTimeForItsFullDisplayAndTheGap() {
         var schedule = ReminderSchedule(rules: [.blink: ReminderRule(minutes: 1)])
         advance(&schedule, 0)
-        advance(&schedule, 51)
-        XCTAssertEqual(schedule.nextPresentation(now: 51, idle: 0, allowsHeadphoneCue: true,
+        advance(&schedule, 48)
+        XCTAssertEqual(schedule.nextPresentation(now: 48, idle: 0, allowsHeadphoneCue: true,
                                                  headphoneCueIsDue: true), .headphoneMovement)
+        advance(&schedule, 48.1)
+        XCTAssertNil(schedule.nextPresentation(now: 48.1, idle: 0, allowsHeadphoneCue: true, headphoneCueIsDue: true))
+        advance(&schedule, 51)
+        XCTAssertNil(schedule.nextPresentation(now: 51, idle: 0, allowsHeadphoneCue: true, headphoneCueIsDue: true))
         advance(&schedule, 52)
         XCTAssertNil(schedule.nextPresentation(now: 52, idle: 0, allowsHeadphoneCue: true, headphoneCueIsDue: true))
         advance(&schedule, 53, idle: ReminderSchedule.idlePauseAfter)
@@ -142,13 +163,58 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(guide.cue(at: 120).remaining, 0)
     }
 
+    func testShoulderRingRestartsForEachSideWithoutAdvancingTheMoveCounter() {
+        for (index, number) in [1, 2, 3, 3, 4, 5, 6, 6, 7, 8].enumerated() {
+            let start = Double(index * 12)
+            let cue = ShoulderRelaxationTiming.cue(at: start)
+            XCTAssertEqual(cue.number, number)
+            XCTAssertEqual(cue.secondsLeft, 12)
+            XCTAssertEqual(cue.phaseRemaining, 1)
+            XCTAssertEqual(ShoulderRelaxationTiming.cue(at: start + 6).phaseRemaining, 0.5)
+            XCTAssertEqual(ShoulderRelaxationTiming.cue(at: start + 11.99).secondsLeft, 1)
+        }
+        XCTAssertEqual(ShoulderRelaxationTiming.cue(at: 120).phaseRemaining, 0)
+        XCTAssertEqual(ShoulderRelaxationTiming.cue(at: 120).secondsLeft, 0)
+    }
+
     func testShoulderGuideNextStartsTheFullNextStep() throws {
         let guide = ShoulderRelaxationTiming.self
         let next = try XCTUnwrap(guide.nextStepStart(at: 7))
         XCTAssertEqual(next, 12)
         XCTAssertEqual(guide.cue(at: next).remaining, 12)
-        XCTAssertEqual(guide.nextStepStart(at: 28), 48)
+        XCTAssertEqual(guide.nextStepStart(at: 28), 36)
+        XCTAssertEqual(guide.nextStepStart(at: 35.99), 36)
+        XCTAssertEqual(guide.nextStepStart(at: 36), 48)
+        XCTAssertEqual(guide.nextStepStart(at: 73), 84)
+        XCTAssertEqual(guide.nextStepStart(at: 84), 96)
         XCTAssertNil(guide.nextStepStart(at: 108))
+    }
+
+    func testShoulderSessionSwitchesBothSidesAndCountsOnlyTimeActuallyPracticed() throws {
+        let guide = ShoulderRelaxationTiming.self
+        var fast = ShoulderRelaxationTiming.Session(startedAt: 8_940)
+        for index in 1...9 {
+            let time = 8_940 + Double(index) / 4
+            let remaining = try XCTUnwrap(fast.advance(at: time))
+            let cue = guide.cue(at: time - fast.timelineStart)
+            XCTAssertEqual(remaining, 120 - Double(index * 12))
+            XCTAssertEqual(cue.remainingOnSide, 12)
+            XCTAssertEqual(cue.switchesSideNext, index == 2 || index == 6)
+            XCTAssertEqual(cue.secondSide, index == 3 || index == 7)
+        }
+        XCTAssertNil(fast.advance(at: 8_943))
+        let end = fast.timelineStart + guide.duration
+        var schedule = ReminderSchedule(rules: [.shoulders: .init(minutes: 150)])
+        advance(&schedule, 0)
+        advance(&schedule, 8_940)
+        let batch = ReminderBatch(main: .shoulders)
+        schedule.resolve(batch, as: fast.endOutcome(at: end), now: end, origin: .manual)
+        XCTAssertEqual(schedule.timeLeft(for: .shoulders, now: end), 60)
+        schedule.resolve(batch, as: fast.endOutcome(at: end), now: end)
+        XCTAssertEqual(schedule.timeLeft(for: .shoulders, now: end), 300)
+        let full = ShoulderRelaxationTiming.Session(startedAt: 9_000)
+        schedule.resolve(batch, as: full.endOutcome(at: 9_120), now: 9_120, origin: .manual)
+        XCTAssertEqual(schedule.timeLeft(for: .shoulders, now: 9_120), 9_000)
     }
 
     func testCompletingEyeBreakDoesNotResetWaterOrStanding() throws {
@@ -204,7 +270,7 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(schedule.screenBreak(starting: .stand), ReminderBatch(main: .stand))
     }
 
-    func testLongStandingBreakPreservesOtherRemindersUntilIdleAfterTheBreak() {
+    func testLongStandingBreakAndLaterInactivityKeepOtherTimers() {
         var schedule = ReminderSchedule()
         advance(&schedule, 0)
         advance(&schedule, 1_800)
@@ -221,10 +287,14 @@ final class ReminderTests: XCTestCase {
         advance(&schedule, 3_119, idle: 1_319)
         XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_119), 600)
         advance(&schedule, 3_120, idle: 1_320)
-        XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_120), 2_400)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_120), 600)
+        advance(&schedule, 6_119, idle: 4_319)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 6_119), 600)
+        advance(&schedule, 6_120, idle: 4_320)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 6_120), 600)
     }
 
-    func testInputAfterStandingBreakClearsTheIdleCredit() {
+    func testInputAfterStandingBreakResumesWorkUntilTheNextIdlePause() {
         var schedule = ReminderSchedule()
         advance(&schedule, 0)
         advance(&schedule, 1_800)
@@ -235,7 +305,10 @@ final class ReminderTests: XCTestCase {
         advance(&schedule, 3_119, idle: 598.5)
         XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_119), 599)
         advance(&schedule, 3_121, idle: 600.5)
-        XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_121), 2_400)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 3_121), 0)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 3_121), 599)
+        advance(&schedule, 6_121, idle: 3_600.5)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 6_121), 599)
     }
 
     func testStandingAndEyeBreakMergeWithoutConsumingWater() throws {
@@ -350,13 +423,17 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(schedule.due(now: 301), ReminderBatch(main: .look))
     }
 
-    func testLongIdleAndWakeClearOverdueReminders() {
+    func testLongIdlePreservesProgressWithGraceAndExplicitResetStartsOver() {
         var schedule = shortSchedule()
         advance(&schedule, 0)
         advance(&schedule, 59)
         advance(&schedule, 600, idle: 600)
         advance(&schedule, 601)
-        XCTAssertEqual(schedule.timeLeft(for: .look, now: 601), 60)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 601), 1)
+        advance(&schedule, 630)
+        XCTAssertNil(schedule.due(now: 630))
+        advance(&schedule, 631)
+        XCTAssertEqual(schedule.due(now: 631)?.main, .look)
         advance(&schedule, 661)
         XCTAssertNotNil(schedule.due(now: 661))
         schedule.reset()
@@ -478,6 +555,46 @@ final class ReminderTests: XCTestCase {
         XCTAssertEqual(schedule.nextScreenBreakProgress(now: 360), 1)
         schedule.update(ReminderRule(enabled: false, minutes: 1), for: .look)
         XCTAssertNil(schedule.nextScreenBreakProgress(now: 360))
+    }
+
+    func testChangingTheIntervalKeepsWorkAndOnlyBuffersTheEditedReminder() {
+        var schedule = ReminderSchedule(rules: [.stand: .init(minutes: 19)])
+        advance(&schedule, 0)
+        advance(&schedule, 1_140)
+        schedule.update(.init(minutes: 21), for: .look)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 1_140), 120)
+        schedule.update(.init(minutes: 18), for: .look)
+        XCTAssertEqual(schedule.due(now: 1_140), ReminderBatch(main: .stand))
+        schedule.finish(.init(main: .stand))
+        XCTAssertEqual(schedule.nextScreenBreak(now: 1_140)?.1, 30)
+        advance(&schedule, 1_169)
+        XCTAssertNil(schedule.due(now: 1_169))
+        advance(&schedule, 1_170)
+        XCTAssertEqual(schedule.due(now: 1_170)?.main, .look)
+        schedule.snooze(.init(main: .look), now: 1_170)
+        schedule.update(.init(minutes: 30), for: .look)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 1_171), 299)
+        schedule.update(.init(enabled: false, minutes: 30), for: .look)
+        schedule.update(.init(minutes: 30), for: .look)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 1_171), 1_800)
+    }
+
+    func testTenMinuteIdleKeepsAllDueRemindersAndGrantsReentryTime() {
+        var schedule = ReminderSchedule(rules: [.pelvicFloor: .init(minutes: 120), .shoulders: .init(minutes: 150)])
+        advance(&schedule, 0)
+        advance(&schedule, 3_600)
+        advance(&schedule, 4_200, idle: 600)
+        advance(&schedule, 4_201)
+        XCTAssertEqual(schedule.timeLeft(for: .stand, now: 4_201), 0)
+        XCTAssertEqual(schedule.timeLeft(for: .look, now: 4_201), 0)
+        XCTAssertEqual(schedule.timeLeft(for: .blink, now: 4_201), 0)
+        XCTAssertEqual(schedule.timeLeft(for: .water, now: 4_201), 0)
+        XCTAssertEqual(schedule.timeLeft(for: .pelvicFloor, now: 4_201), 3_600)
+        XCTAssertEqual(schedule.timeLeft(for: .shoulders, now: 4_201), 5_400)
+        advance(&schedule, 4_230)
+        XCTAssertNil(schedule.due(now: 4_230))
+        advance(&schedule, 4_231)
+        XCTAssertEqual(schedule.due(now: 4_231), ReminderBatch(main: .stand, included: [.stand, .look]))
     }
 
     private func shortSchedule() -> ReminderSchedule {

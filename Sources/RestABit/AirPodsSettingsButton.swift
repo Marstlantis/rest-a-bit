@@ -60,8 +60,7 @@ struct AirPodsMovementSettings: View {
                 Text(Copy.text("少动 \(minutes) 分钟后提醒", "Remind after \(minutes) min"))
             }
             .font(.subheadline)
-            Text(Copy.text("佩戴已验证的耳机，头部一直没明显活动时，狐狸会跳一下。和定时拉伸分别计时。",
-                           "While you wear verified headphones, the fox nudges you after this long without a noticeable head movement."))
+            Text(movementDescription)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -84,6 +83,16 @@ struct AirPodsMovementSettings: View {
         }
         .padding(16)
         .frame(width: 328, alignment: .leading)
+    }
+
+    private var movementDescription: String {
+        let description = Copy.text("佩戴已验证的耳机，长时间少动时狐狸会提醒你。阅读时，明显转头也能让定时提醒继续计时。",
+                                    "With verified headphones, the fox reminds you to move after a quiet stretch. Turning your head also keeps timed reminders running while you read.")
+        if #available(macOS 15.0, *) {
+            return description + "\n" + Copy.text("连续步行满 10 秒可重置站立计时，耳机回报后可能再等 3 秒确认。",
+                                                   "A 10-second walk resets the stand timer. Allow up to 3 more seconds for confirmation after detection.")
+        }
+        return description
     }
 
     @ViewBuilder
@@ -109,6 +118,16 @@ struct AirPodsMovementSettings: View {
                             .accessibilityHint(Copy.text("保持佩戴，头部连续少动 1 分钟后会提示一次。",
                                                          "Keep wearing your headphones for one quiet minute to see a cue."))
                     }
+                }
+                Text(monitor.walkingStatus.message)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let reset = monitor.lastWalkReset, monitor.walkingStatus != .disabled {
+                    let time = reset.formatted(date: .omitted, time: .standard)
+                    Text(Copy.text("上次步行重置站立提醒 · \(time)", "Stand timer reset after walking · \(time)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(Copy.text("运动数据仅在本机处理。", "Motion is processed on this Mac."))
                     .font(.caption)
@@ -159,6 +178,23 @@ struct AirPodsMovementSettings: View {
     }
 }
 
+private extension WalkingStatus {
+    var message: String {
+        switch self {
+        case .disabled: Copy.text("站立提醒已关闭", "Stand reminders are off")
+        case .unavailable: Copy.text("当前系统或设备不支持步行识别", "Walking detection is unavailable on this system or device")
+        case .permission: Copy.text("步行识别需要运动权限", "Walking detection needs motion access")
+        case .waitingForHeadphones: Copy.text("步行识别正在等待兼容耳机", "Waiting for headphones that support walking detection")
+        case .waitingForData: Copy.text("正在等待耳机返回活动类型", "Waiting for headphone activity data")
+        case .listening: Copy.text("步行识别已就绪", "Walking detection ready")
+        case .uncertain: Copy.text("步行信号较弱，等待确认", "Waiting for a clearer walking signal")
+        case .walking: Copy.text("检测到步行，正在确认时长", "Walking detected, checking duration")
+        case .confirmed: Copy.text("已确认本次步行", "Walk confirmed")
+        case .retrying: Copy.text("步行识别中断，正在重试", "Walking detection interrupted. Retrying…")
+        }
+    }
+}
+
 private extension HeadphoneMotionMonitor.TestInterruption {
     var message: String {
         switch self {
@@ -171,6 +207,22 @@ private extension HeadphoneMotionMonitor.TestInterruption {
         case .permissionLost: Copy.text("测试已中断，运动数据权限不可用。",
                                          "The test ended because motion access is unavailable.")
         }
+    }
+}
+
+extension HeadphoneMotionMonitor {
+    var statusLine: String {
+        let state: String = switch status {
+        case .off: Copy.text("已关闭", "Off")
+        case .suspended: Copy.text("已暂停", "Paused")
+        case .waiting: Copy.text("等待连接", "Waiting for headphones")
+        case .permission: Copy.text("等待授权", "Awaiting permission")
+        case .denied: Copy.text("需要运动权限", "Motion access required")
+        case .needsVerification: Copy.text("待验证佩戴", "Verify wearing detection")
+        case .remove, .putBack: Copy.text("验证中", "Verifying")
+        case .ready: isTestingCue ? Copy.text("测试中", "Testing") : Copy.text("监测中", "Monitoring")
+        }
+        return Copy.text("AirPods 活动提醒 · \(state)", "AirPods movement · \(state)")
     }
 }
 

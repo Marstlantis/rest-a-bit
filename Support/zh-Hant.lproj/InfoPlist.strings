@@ -1,3 +1,3 @@
 "CFBundleName" = "歇哈嘛";
 "CFBundleDisplayName" = "歇哈嘛";
-"NSMotionUsageDescription" = "歇哈嘛使用相容耳機的動作訊號，提供選用的肩頸活動提示。動作資料僅在這台 Mac 上處理。";
+"NSMotionUsageDescription" = "歇哈嘛使用相容耳機的動作訊號，在開啟活動提醒後提示你活動，並在走動後重新計算站立提醒。動作資料僅在這台 Mac 上處理。";

@@ -1,94 +1,5 @@
 import AppKit
-import QuartzCore
 import RestABitCore
-
-enum FoxPose: String, CaseIterable {
-    case peek, run, gather, brake, look
-    case stand, lookBack, step, stretch, land
-    case blinkOpen, blinkHalf, blinkClosed, blinkCrouch, blinkAir, blinkLand
-    case frontLeft, frontGather, frontRight, frontStand
-    case rearLeft, rearGather, rearRight, rearStand, rearTurnStart, rearTurnMiddle, rearLook
-    case drinkLower, drinkSip, drinkSwallow
-
-    var substitute: FoxPose? {
-        switch self {
-        case .stand, .lookBack: .look
-        case .step: .gather
-        case .stretch, .land: .brake
-        case .blinkOpen, .blinkHalf, .blinkClosed, .blinkCrouch, .blinkAir, .blinkLand: .look
-        case .frontLeft, .frontRight, .rearLeft, .rearRight: .blinkAir
-        case .frontGather, .rearGather: .blinkCrouch
-        case .frontStand, .rearStand: .blinkOpen
-        case .rearTurnStart: .rearStand
-        case .rearTurnMiddle: .lookBack
-        case .rearLook: .frontStand
-        case .drinkLower, .drinkSip, .drinkSwallow: .stretch
-        default: nil
-        }
-    }
-}
-
-@MainActor
-final class FoxArt {
-    private var sources: [FoxPose: URL]
-
-    init?() {
-        var sources: [FoxPose: URL] = [:]
-        for pose in FoxPose.allCases {
-            if let url = Bundle.module.url(forResource: pose.rawValue, withExtension: "webp", subdirectory: "Assets") {
-                sources[pose] = url
-            } else if pose.substitute == nil {
-                return nil
-            }
-        }
-        self.sources = sources
-    }
-
-    var hasBlinkSequence: Bool {
-        [FoxPose.blinkOpen, .blinkHalf, .blinkClosed, .blinkCrouch, .blinkAir, .blinkLand]
-            .allSatisfy { sources[$0] != nil }
-    }
-
-    #if DEBUG
-    var hasWaterPoses: Bool {
-        [FoxPose.drinkLower, .drinkSip, .drinkSwallow].allSatisfy { sources[$0] != nil }
-    }
-
-    var hasDirectionalGaits: Bool {
-        let frames: [FoxPose] = [.frontLeft, .frontGather, .frontRight, .frontStand,
-                                 .rearLeft, .rearGather, .rearRight, .rearStand,
-                                 .rearTurnStart, .rearTurnMiddle, .rearLook]
-        return frames.allSatisfy { sources[$0] != nil }
-    }
-    #endif
-
-    func frames(for poses: [FoxPose], maxPixelSize: Int?) -> [FoxPose: CGImage] {
-        var frames: [FoxPose: CGImage] = [:]
-        for pose in Set(poses) {
-            frames[pose] = frame(for: pose, maxPixelSize: maxPixelSize)
-        }
-        return frames
-    }
-
-    func progressFrame(for pose: FoxPose, maxPixelSize: Int) -> CGImage? {
-        if let url = Bundle.module.url(forResource: pose.rawValue, withExtension: "webp",
-                                       subdirectory: "Assets/ProgressFox"),
-           let drawing = ArtworkBitmap.load(url, maxPixelSize: maxPixelSize) {
-            return drawing
-        }
-        return frame(for: pose, maxPixelSize: maxPixelSize)
-    }
-
-    func frame(for pose: FoxPose, maxPixelSize: Int?) -> CGImage? {
-        if let url = sources[pose] {
-            if let image = ArtworkBitmap.load(url, maxPixelSize: maxPixelSize) {
-                return image
-            }
-            sources[pose] = nil
-        }
-        return pose.substitute.flatMap { frame(for: $0, maxPixelSize: maxPixelSize) }
-    }
-}
 
 struct FoxClip {
     struct Pose {
@@ -173,7 +84,8 @@ struct FoxClip {
         let leaveEdge = reveal + pause
         let travel = min(1.92, max(0.90, distance / pace + (approachesViewer ? 0.14 : 0)))
         let arrival = leaveEdge + travel
-        let duration = arrival + (turnsBack ? 0.56 : 0.27)
+        let stepIntoPlace = kind == .stand && !depthView
+        let duration = arrival + (turnsBack ? 0.56 : (stepIntoPlace ? 0.60 : 0.27))
         let peekDistance = min(distance * 0.23, landing.origin.isCorner ? 43 : 18)
         let curve = min(43, min(abs(dx), abs(dy)) * (motion == .hop ? 0.17 : 0.11))
         let frames = Int(ceil(duration * 90))
@@ -211,8 +123,10 @@ struct FoxClip {
             poses += [Pose(arrival + 0.11, .rearTurnStart),
                       Pose(arrival + 0.22, .rearTurnMiddle),
                       Pose(arrival + 0.36, .rearLook)]
+        } else if stepIntoPlace {
+            poses += [Pose(arrival + 0.15, .step), Pose(arrival + 0.38, .stand)]
         } else if !depthView {
-            poses.append(Pose(arrival + 0.12, kind == .stand ? .stretch : .look))
+            poses.append(Pose(arrival + 0.12, .look))
         }
 
         let tilt = depthView ? 0.0 : max(-0.24, min(0.24, atan2(dy, abs(dx)) * 0.48))
@@ -249,10 +163,19 @@ struct FoxClip {
         ], pacedPath: true)
     }
 
-    static func blink(in width: CGFloat, motion: BlinkMotion, blinking: Bool = true,
-                      additionalHold: TimeInterval = 0) -> FoxClip {
+    static func stretch(in width: CGFloat) -> FoxClip {
+        let duration = HeadphoneMovementReminder.presentationSeconds
         let center = Double(width / 2)
-        let duration = Reminder.blink.presentationSeconds + additionalHold
+        return FoxClip(duration: duration, mirrored: false, points: [
+            Point(0, center, 62), Point(0.45, center, 70), Point(0.72, center, 68),
+            Point(duration - 0.76, center, 68), Point(duration - 0.4, center, 70), Point(duration, center, 65)
+        ], poses: [Pose(0, .stand), Pose(0.40, .drinkLower), Pose(0.60, .stretch),
+                   Pose(duration - 0.70, .drinkLower), Pose(duration - 0.50, .stand)])
+    }
+
+    static func blink(in width: CGFloat, motion: BlinkMotion) -> FoxClip {
+        let center = Double(width / 2)
+        let duration = Reminder.blink.presentationSeconds
         let arrival: [Point]
         let blinkTimes: [Double]
         let angles: [(time: Double, angle: Double)]
@@ -282,121 +205,16 @@ struct FoxClip {
         let greeting: [Pose] = motion == .rise
             ? [Pose(0, .blinkCrouch), Pose(0.38, .blinkLand), Pose(0.64, .blinkOpen)]
             : [Pose(0, .blinkCrouch), Pose(0.16, .blinkAir), Pose(0.53, .blinkLand), Pose(0.75, .blinkOpen)]
-        let blinks = (blinking ? blinkTimes : []).flatMap { t in
+        let blinks = blinkTimes.flatMap { t in
             [Pose(t, .blinkHalf), Pose(t + 0.055, .blinkClosed),
              Pose(t + 0.18, .blinkHalf), Pose(t + 0.24, .blinkOpen)]
         }
         return FoxClip(duration: duration, mirrored: false, points: arrival + [
-            Point(2.50 + additionalHold, center, 70), Point(2.72 + additionalHold, center, 70),
-            Point(2.85 + additionalHold, center, 66), Point(3.12 + additionalHold, center, 39),
+            Point(2.50, center, 70), Point(2.72, center, 70),
+            Point(2.85, center, 66), Point(3.12, center, 39),
             Point(duration, center, 36)
-        ], poses: greeting + blinks + [Pose(2.84 + additionalHold, .blinkCrouch)], angles: angles)
+        ], poses: greeting + blinks + [Pose(2.84, .blinkCrouch)], angles: angles)
     }
 
 
-}
-
-@MainActor
-final class FoxPlayer: NSView {
-    private let wrapper = CALayer()
-    private let sprite = CALayer()
-    private let art: FoxArt
-    private let maxPixelSize: Int?
-    private var preparedFrames: [FoxPose: CGImage] = [:]
-
-    init(frame: CGRect, art: FoxArt, backingScale: CGFloat) {
-        self.art = art
-        // Keep the full drawing at Retina scale for tilted poses.
-        maxPixelSize = backingScale < 2 ? Int(ceil(172 * backingScale)) : nil
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.masksToBounds = true
-        layer?.addSublayer(wrapper)
-        wrapper.bounds = CGRect(x: 0, y: 0, width: 154, height: 120)
-        sprite.frame = wrapper.bounds
-        sprite.contentsGravity = .resizeAspect
-        sprite.minificationFilter = .trilinear
-        wrapper.addSublayer(sprite)
-        setAccessibilityElement(false)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    func prepare(_ clip: FoxClip) {
-        guard let firstPoint = clip.points.first, let firstPose = clip.poses.first else { return }
-        preparedFrames = art.frames(for: clip.poses.map(\.frame), maxPixelSize: maxPixelSize)
-        place(preparedFrames[firstPose.frame], at: firstPoint.position, mirrored: clip.mirrored,
-              tilt: clip.angles.first.map { CGFloat($0.angle) } ?? 0)
-    }
-
-    func place(_ pose: FoxPose, at point: CGPoint) {
-        place(art.frame(for: pose, maxPixelSize: maxPixelSize), at: point, mirrored: false, tilt: 0)
-    }
-
-    private func place(_ image: CGImage?, at point: CGPoint, mirrored: Bool, tilt: CGFloat) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        wrapper.setAffineTransform(CGAffineTransform(scaleX: mirrored ? -1 : 1, y: 1))
-        wrapper.position = position(point, mirrored: mirrored)
-        sprite.setAffineTransform(CGAffineTransform(rotationAngle: tilt))
-        sprite.contents = image
-        CATransaction.commit()
-    }
-
-    func play(_ clip: FoxClip) {
-        defer { preparedFrames.removeAll() }
-        guard let finalPoint = clip.points.last, let finalPose = clip.poses.last else { return }
-        let flip = clip.mirrored ? -1.0 : 1.0
-
-        let path = CAKeyframeAnimation(keyPath: "position")
-        path.values = clip.points.map { NSValue(point: position($0.position, mirrored: clip.mirrored)) }
-        path.keyTimes = clip.points.map { NSNumber(value: $0.time / clip.duration) }
-        path.calculationMode = clip.pacedPath ? .linear : .cubic
-        path.duration = clip.duration
-
-        let drawings = CAKeyframeAnimation(keyPath: "contents")
-        drawings.values = clip.poses.compactMap { preparedFrames[$0.frame] }
-        drawings.keyTimes = clip.poses.map { NSNumber(value: $0.time / clip.duration) } + [1]
-        drawings.calculationMode = .discrete
-        drawings.duration = clip.duration
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        wrapper.setAffineTransform(CGAffineTransform(scaleX: flip, y: 1))
-        wrapper.position = position(finalPoint.position, mirrored: clip.mirrored)
-        sprite.setAffineTransform(.identity)
-        sprite.contents = preparedFrames[finalPose.frame]
-        wrapper.add(path, forKey: "entrance.path")
-        if drawings.values?.count == clip.poses.count {
-            sprite.add(drawings, forKey: "entrance.drawings")
-        }
-        if !clip.angles.isEmpty {
-            let tilt = CAKeyframeAnimation(keyPath: "transform.rotation")
-            tilt.values = clip.angles.map(\.angle)
-            tilt.keyTimes = clip.angles.map { NSNumber(value: $0.time / clip.duration) }
-            tilt.duration = clip.duration
-            sprite.add(tilt, forKey: "entrance.tilt")
-        }
-        CATransaction.commit()
-    }
-
-    func clear() {
-        preparedFrames.removeAll()
-        wrapper.removeAllAnimations()
-        sprite.removeAllAnimations()
-        sprite.contents = nil
-    }
-
-    func settle(at point: CGPoint) {
-        wrapper.removeAllAnimations()
-        sprite.removeAllAnimations()
-        wrapper.position = point
-    }
-
-    #if DEBUG
-    var settledPosition: CGPoint { wrapper.position }
-    #endif
-
-    private func position(_ point: CGPoint, mirrored: Bool) -> CGPoint {
-        CGPoint(x: mirrored ? bounds.width - point.x : point.x, y: point.y)
-    }
 }

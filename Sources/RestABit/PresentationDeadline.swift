@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 final class PresentationDeadline {
-    enum Owner { case nudge, blink, practice, shoulders, rest }
+    enum Owner { case nudge, blink, practice, rest }
 
     private var owner: Owner?
     private var task: Task<Void, Never>?

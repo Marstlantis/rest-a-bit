@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import IOKit.pwr_mgt
 import RestABitCore
 
 extension ExcludedApp {
@@ -86,6 +87,8 @@ final class ForegroundProtection {
 
     private var identityCache: (process: Process, identity: ForegroundIdentity)?
     private var fullScreenCache: (process: Process, checkedAt: TimeInterval, result: Bool)?
+    private var wakeCache: (process: Process, checkedAt: TimeInterval, held: Bool)?
+    private var checkingWake = false
 
     func reason(for app: NSRunningApplication?, exclusions: [ExcludedApp], pauseForFullScreen: Bool,
                 now: TimeInterval, refresh: Bool = false) -> Reason? {
@@ -112,6 +115,41 @@ final class ForegroundProtection {
     }
 
     func invalidateFullScreen() { fullScreenCache = nil }
+
+    func keepsDisplayAwake(_ app: NSRunningApplication?, idle: TimeInterval,
+                           fullScreen: Bool, now: TimeInterval) -> Bool {
+        // Start sampling shortly before the idle threshold. In protected full screen
+        // this signal also decides whether the clock runs during the first two minutes.
+        let interval: TimeInterval = 5
+        guard fullScreen || idle >= ReminderSchedule.idlePauseAfter - interval,
+              let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+        let process = Process(pid: app.processIdentifier, launchedAt: app.launchDate)
+        let cached = wakeCache.flatMap { sameProcess($0.process, process) ? $0 : nil }
+        if let cached, now - cached.checkedAt < interval { return cached.held }
+        if !checkingWake {
+            checkingWake = true
+            Task { [weak self] in
+                let held = await Task.detached(priority: .utility) {
+                    Self.hasDisplayAssertion(pid: process.pid)
+                }.value
+                self?.wakeCache = (process, now, held)
+                self?.checkingWake = false
+            }
+        }
+        return cached.map { $0.held && now - $0.checkedAt < interval + 2 } ?? false
+    }
+
+    nonisolated static func hasDisplayAssertion(pid: pid_t) -> Bool {
+        var snapshot: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&snapshot) == kIOReturnSuccess, let snapshot else { return false }
+        let byProcess = snapshot.takeRetainedValue() as NSDictionary
+        // Look up only the foreground PID. Audio, disk and system wake locks do not qualify.
+        guard let assertions = byProcess[NSNumber(value: pid)] as? [NSDictionary] else { return false }
+        return assertions.contains { assertion in
+            assertion[kIOPMAssertionTypeKey] as? String == kIOPMAssertPreventUserIdleDisplaySleep
+                && (assertion[kIOPMAssertionLevelKey] as? NSNumber)?.intValue == kIOPMAssertionLevelOn
+        }
+    }
 
     private func isFullScreen(_ app: NSRunningApplication, now: TimeInterval, refresh: Bool) -> Bool {
         let process = Process(pid: app.processIdentifier, launchedAt: app.launchDate)

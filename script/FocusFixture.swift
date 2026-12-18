@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 
 // An independent, empty editor used only by the native window probe.
 @MainActor
@@ -6,6 +7,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var editor: NSTextView!
     private var lastFullScreenCommand: String?
+    private var displayAssertion: IOPMAssertionID = 0
     private let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -61,10 +63,27 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let command = try? String(contentsOf: file, encoding: .utf8),
               command != lastFullScreenCommand else { return }
         lastFullScreenCommand = command
-        if (command == "enter") != window.styleMask.contains(.fullScreen) {
-            window.toggleFullScreen(nil)
+        switch command {
+        case "keep-display-awake" where displayAssertion == 0:
+            IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString,
+                                        IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                        "Rest a Bit synthetic viewing fixture" as CFString, &displayAssertion)
+        case "release-display":
+            releaseDisplayAssertion()
+        case "enter", "exit":
+            if (command == "enter") != window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        default: break
         }
     }
+
+    private func releaseDisplayAssertion() {
+        if displayAssertion != 0 {
+            IOPMAssertionRelease(displayAssertion)
+            displayAssertion = 0
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { releaseDisplayAssertion() }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         writeFullScreenState("fullscreen")

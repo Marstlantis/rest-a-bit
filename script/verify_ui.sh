@@ -46,7 +46,7 @@ if [[ ! -s "$DIR/fixture-ready.txt" ]]; then
 fi
 PID="$(cat "$DIR/fixture-ready.txt")"
 open -g -n "$ROOT/dist/Rest a Bit.app" --args --ui-probe "$DIR" "$PID" "$@"
-for _ in {1..440}; do
+for _ in {1..510}; do
     [[ ! -s "$DIR/result.txt" ]] || break
     sleep 0.2
 done
@@ -60,9 +60,27 @@ rg -q '^Menu and application identity match: true' "$DIR/result.txt"
 rg -q '^Settings title matches: true' "$DIR/result.txt"
 rg -q '^Synthetic previous settings migrate and persist: true$' "$DIR/result.txt"
 rg -q '^Damaged settings recover valid values and retain a backup: true$' "$DIR/result.txt"
+rg -q '^A resumed sample discards a stale walk and preserves wear verification: true$' "$DIR/result.txt"
 rg -q '^Manual rest preserves an unconfirmed water reminder: true$' "$DIR/result.txt"
 rg -q '^Early focus loss leaves the break pending: true$' "$DIR/result.txt"
-rg -q '^Upper-center shoulder break waits for consent, renders cues, and closes: true$' "$DIR/result.txt"
+rg -q '^Merged alert includes blink in both languages and retires both timers: true$' "$DIR/result.txt"
+if cmp -s "$DIR/merged-blink-english.png" "$DIR/merged-blink-chinese.png"; then
+    echo "The visible merged reminder did not change language." >&2
+    exit 1
+fi
+rg -q '^Interrupted invitation stays pending and completed manual practice counts: true$' "$DIR/result.txt"
+rg -q '^Centered shoulder break waits for consent, renders cues, and closes: true$' "$DIR/result.txt"
+for layout in water left right bottom top topLeft topRight bottomLeft bottomRight; do
+    [[ -s "$DIR/layout-$layout.txt" ]]
+done
+for pose in sideBend cowFace; do
+    if cmp -s "$DIR/shoulders-$pose.png" "$DIR/shoulders-$pose-second.png"; then
+        echo "Shoulder guide failed to switch sides for $pose." >&2
+        exit 1
+    fi
+done
+rg -q '^Menu and hover distinguish timed inactivity and headphone status: true$' "$DIR/result.txt"
+rg -q '^Walking dismisses standing, preserves the eye reminder and shows the reset: true$' "$DIR/result.txt"
 rg -q '^AirPods cue stays visible for six seconds and yields to the timed guide: true$' "$DIR/result.txt"
 rg -q '^AirPods Pro icon and compatibility details open: true$' "$DIR/result.txt"
 rg -q '^AirPods test reports monitoring pause and clears the message on retry: true$' "$DIR/result.txt"
@@ -83,14 +101,16 @@ rg -q '^Running app menu adds the fixture and filters existing exclusions: true$
 rg -q '^Running app filter hides system services and keeps user apps: true$' "$DIR/result.txt"
 rg -q '^Native full-screen pause, toggle, and exit verified: true$' "$DIR/result.txt"
 rg -q '^Centered pelvic practice waits for consent, renders both phases, and closes: true$' "$DIR/result.txt"
-if cmp -s "$DIR/practice-forest-ready.png" "$DIR/practice-forest-greeting.png" ||
-   cmp -s "$DIR/practice-forest-ready.png" "$DIR/practice-forest-transition.png" ||
-   cmp -s "$DIR/practice-forest-transition.png" "$DIR/practice-forest-squeeze.png" ||
-   cmp -s "$DIR/practice-forest-squeeze.png" "$DIR/practice-forest-release.png"; then
-    echo "Practice animation did not render distinct frames through the transition." >&2
-    exit 1
-fi
-cmp "$DIR/practice-forest-ready.png" "$DIR/practice-forest-release.png"
+for stage in ready-english ready scheduled prepare squeeze scheduled-squeeze squeeze-english release-english release finished reduced; do
+    [[ -s "$DIR/practice-card-$stage.png" ]]
+done
+for pair in ready:scheduled ready:prepare prepare:squeeze squeeze:release release:finished squeeze:squeeze-english; do
+    if cmp -s "$DIR/practice-card-${pair%:*}.png" "$DIR/practice-card-${pair#*:}.png"; then
+        echo "Practice card failed to change between $pair." >&2
+        exit 1
+    fi
+done
+[[ -s "$DIR/shoulders-elbow-closed.png" && -s "$DIR/shoulders-elbowOpenClose.png" ]]
 rg -q '^Automatic reminder held for the excluded foreground app: true$' "$DIR/result.txt"
 rg -q '^Excluded icon and nested helper matching verified: true$' "$DIR/result.txt"
 rg -q '^Scheduled edge reminder skips overlapping blink: true$' "$DIR/result.txt"
@@ -107,6 +127,7 @@ rg -q '^Dark illustration and callout rendered: true$' "$DIR/result.txt"
 rg -q '^Login item registration states verified without changing login items: true$' "$DIR/result.txt"
 rg -q '^Water scene is centered and leaves focus on the editor: true$' "$DIR/result.txt"
 rg -q '^Water cue fits its complete English text: true$' "$DIR/result.txt"
+rg -q '^Water confirmation works after switching to Chinese and only the button dismisses: true$' "$DIR/result.txt"
 rg -q '^Status icon hover does not show the app name: true$' "$DIR/result.txt"
 rg -q '^Native status hover countdown, localization, pause and menu dismissal: true$' "$DIR/result.txt"
 rg -q '^Optional menu-bar progress, pause, snooze and static fallback verified: true$' "$DIR/result.txt"

@@ -19,6 +19,11 @@ SHOULDER_POSES = (
 )
 
 
+def encode_shoulder_pose(drawing, output):
+    subprocess.run(["cwebp", "-quiet", "-q", "90", "-m", "6", "-metadata", "icc",
+                    "-resize", "340", "340", drawing, "-o", output], check=True)
+
+
 def prepare_shoulder_guide(source, destination):
     if destination.exists() or destination.is_symlink():
         raise SystemExit(f"Choose a new output directory: {destination}")
@@ -38,9 +43,26 @@ def prepare_shoulder_guide(source, destination):
         staging = Path(temp) / "ShoulderGuide"
         staging.mkdir()
         for drawing in drawings:
-            subprocess.run(["cwebp", "-quiet", "-q", "90", "-m", "6", "-metadata", "icc",
-                            "-resize", "340", "340", drawing, "-o", staging / f"{drawing.stem}.webp"], check=True)
+            encode_shoulder_pose(drawing, staging / f"{drawing.stem}.webp")
         staging.rename(destination)
+
+
+def prepare_practice_cards():
+    art = ROOT / "Support" / "Art"
+    practice = ASSETS / "PelvicPractice"
+    practice.mkdir(exist_ok=True)
+    # The 1774 x 887 sheet has two square cells. WebP requires even crop origins.
+    for name, left in (("attentive", 0), ("relaxed", 886)):
+        subprocess.run(["cwebp", "-quiet", "-lossless", "-m", "6", "-metadata", "icc",
+                        "-crop", str(left), "0", "887", "887", "-resize", "296", "296",
+                        art / "practice-pair.png", "-o", practice / f"{name}.webp"], check=True)
+    shoulders = ASSETS / "ShoulderGuide"
+    shoulders.mkdir(exist_ok=True)
+    for source, pose in (("elbow-open", "elbowOpen"), ("neck-flexion", "neckFlexion"), ("cow-face", "cowFace")):
+        encode_shoulder_pose(art / f"{source}.png", shoulders / f"{pose}.webp")
+    subprocess.run(["cwebp", "-quiet", "-lossless", "-m", "6", "-metadata", "icc",
+                    "-resize", "344", "0", art / "movement-stretch.png",
+                    "-o", ASSETS / "stretch.webp"], check=True)
 
 
 def prepare_progress_fox():
@@ -114,6 +136,10 @@ def slice_sheet(path, poses, ground=GROUND, columns=3, rows=2, lift=None, scale=
                      "-i", "-", "-vf", "scale=344:-1:flags=lanczos"], ASSETS / f"{name}.webp", canvas)
 
 
+if sys.argv[1:] == ["--practice-cards-only"]:
+    prepare_practice_cards()
+    raise SystemExit
+
 if sys.argv[1:] == ["--progress-fox-only"]:
     prepare_progress_fox()
     raise SystemExit
@@ -137,7 +163,7 @@ extra = ROOT / "Support" / "Art" / "gestures.png"
 if extra.is_file():
     slice_sheet(extra, [
         ("stand", 0.155), ("lookBack", 0.495), (None, 0.822),
-        ("step", 0.161), ("stretch", 0.494), ("land", 0.820),
+        ("step", 0.161), (None, 0.494), ("land", 0.820),
     ])
 
 slice_sheet(ROOT / "Support" / "Art" / "blink.png", [
@@ -160,23 +186,7 @@ slice_sheet(ROOT / "Support" / "Art" / "drink.png", [
 
 render_webp(["-i", ROOT / "Support" / "Art" / "pond.png",
              "-vf", "crop=iw:315:0:391,scale=1140:-1:flags=lanczos"], ASSETS / "pond.webp")
-render_webp(["-i", ROOT / "Support" / "Art" / "pelvic-forest.png",
-             "-vf", "crop=1774:668:0:210,scale=800:-1:flags=lanczos"], ASSETS / "pelvicForest.webp")
-
-practice_assets = ASSETS / "PelvicPractice"
-practice_assets.mkdir(exist_ok=True)
-with tempfile.TemporaryDirectory(prefix="restabit-art-") as temp:
-    scratch = Path(temp)
-    animator = scratch / "animate-practice"
-    subprocess.run(["swiftc", "-O", "-module-cache-path", scratch / "modules",
-                    ROOT / "script" / "animate_practice.swift", "-o", animator], check=True)
-    for variant in ("sitting", "standing"):
-        sequence = scratch / variant
-        sequence.mkdir()
-        drawing = ROOT / "Support" / "Art" / f"pelvic-wag-{variant}.png"
-        subprocess.run([animator, variant, drawing, sequence], check=True)
-        subprocess.run(["img2webp", "-d", "40", "-lossless", "-q", "90", "-m", "6", "-min_size",
-                        *sorted(sequence.glob("frame-*.png")), "-o", practice_assets / f"{variant}.webp"], check=True)
+prepare_practice_cards()
 
 prepare_scenes()
 prepare_progress_fox()

@@ -2,6 +2,21 @@ import XCTest
 import RestABitCore
 
 final class HeadphoneMovementReminderTests: XCTestCase {
+    func testExpiryIsObservedBeforeAResumedSampleCanReplaceTheOldSignal() {
+        let route = Data([8])
+        var gate = HeadphoneWearGate(verifiedRoutes: [route])
+        gate.connectionChanged(true, at: 0)
+        gate.receivedLiveSample(route: route, at: 0)
+        gate.expire(at: 1.6)
+        XCTAssertTrue(gate.allowsReminder(route: route, at: 1.6))
+        gate.receivedLiveSample(route: route, at: 1.6)
+        gate.expire(at: 13.1)
+        XCTAssertFalse(gate.hasSignal)
+        XCTAssertFalse(gate.allowsReminder(route: route, at: 13.1))
+        gate.receivedLiveSample(route: route, at: 13.1)
+        XCTAssertTrue(gate.allowsReminder(route: route, at: 13.1))
+    }
+
     func testVerifiedStillStreamCanRemindAtFifteenMinutesAndExpiresWithSignalLoss() {
         var reminder = HeadphoneMovementReminder()
         for tick in 0..<4_500 {
@@ -72,6 +87,39 @@ final class HeadphoneMovementReminderTests: XCTestCase {
         XCTAssertFalse(reminder.shouldRemind(at: 130, minutes: 1))
         XCTAssertTrue(reminder.shouldRemind(at: 130, minutes: 15, testStartedAt: 70))
         XCTAssertFalse(reminder.shouldRemind(at: 132, minutes: 15, testStartedAt: 70))
+    }
+
+    func testTestCueNeitherCreatesNorExtendsTheRealCooldown() {
+        var reminder = HeadphoneMovementReminder()
+        feed(&reminder, through: 60)
+        XCTAssertTrue(reminder.shouldRemind(at: 60, testStartedAt: 0))
+        reminder.markReminded(at: 60, isTest: true)
+        feed(&reminder, from: 60.2, through: 900)
+        XCTAssertTrue(reminder.shouldRemind(at: 900))
+        reminder.markReminded(at: 900)
+        feed(&reminder, from: 900.2, through: 1_020)
+        reminder.markReminded(at: 1_020, isTest: true)
+        feed(&reminder, from: 1_020.2, through: 2_699.8)
+        XCTAssertFalse(reminder.shouldRemind(at: 2_699.8))
+        feed(&reminder, from: 2_700, through: 2_700)
+        XCTAssertTrue(reminder.shouldRemind(at: 2_700))
+    }
+
+    func testOnlyConfirmedTurnsOnAFreshStreamProvideActivity() throws {
+        var reminder = HeadphoneMovementReminder()
+        feed(&reminder, through: 180)
+        XCTAssertNil(reminder.confirmedMovement(at: 180))
+        reminder.receive(pose(35), sensor: 1, at: 180.2)
+        feed(&reminder, from: 180.4, through: 184)
+        XCTAssertNil(reminder.confirmedMovement(at: 184))
+        feed(&reminder, from: 184.2, through: 189, offset: 24)
+        let turn = try XCTUnwrap(reminder.confirmedMovement(at: 189))
+        XCTAssertTrue((184...189).contains(turn))
+        feed(&reminder, from: 189.2, through: 200, offset: 24)
+        XCTAssertEqual(reminder.confirmedMovement(at: 200), turn)
+        XCTAssertNil(reminder.confirmedMovement(at: 202))
+        reminder.receive(pose(24), sensor: 2, at: 203)
+        XCTAssertNil(reminder.confirmedMovement(at: 203))
     }
 
     func testSustainedTurnRestartsWindowAndTransientSpikeDoesNot() {
